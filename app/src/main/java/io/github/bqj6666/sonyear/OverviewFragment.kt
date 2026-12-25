@@ -1,28 +1,34 @@
 package io.github.bqj6666.sonyear
 
+import android.animation.ValueAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import androidx.fragment.app.Fragment
-import com.google.android.material.card.MaterialCardView
+import androidx.fragment.app.FragmentActivity
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.loadingindicator.LoadingIndicator
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.slider.Slider
 import dev.sonypods.data.SafeListeningStatus
@@ -33,57 +39,78 @@ import dev.sonypods.protocol.AssignableSettingsPreset
 import dev.sonypods.protocol.ConnectionQualityMode
 import dev.sonypods.protocol.DseeGeneration
 import dev.sonypods.protocol.NoiseAdaptiveSensitivity
+import dev.sonypods.protocol.PlaybackStatus
 import dev.sonypods.protocol.QuickAccessServiceCatalog
 import dev.sonypods.protocol.SmartTalkingDetectionSensitivity
 import dev.sonypods.protocol.SmartTalkingModeOutTime
 
 /**
- * SonyEar Overview tab:
- * - Hero status card with live Sony codec/DSEE badge, cached official model render, and refresh button
- * - Connect guide when disconnected
- * - 7 reorderable, hideable cards (OverviewLayoutPrefs), strictly capability-gated on Sony state
+ * SonyEar Overview tab aligned with FxxkMoondrop's M3 Expressive frosted-glass layout,
+ * while strictly exposing Sony Tandem capabilities and controls.
  */
 class OverviewFragment : Fragment() {
     private lateinit var pal: ThemeUtil.Palette
     private lateinit var cardsRoot: LinearLayout
-    private lateinit var connectGuide: View
-
-    private lateinit var heroTitle: TextView
-    private lateinit var heroSub: TextView
-    private lateinit var heroBadge: TextView
-    private lateinit var heroIcon: ImageView
-    private lateinit var heroIconChip: FrameLayout
+    private var statusPanelView: BackdropBlurFrameLayout? = null
+    private var heroTitle: TextView? = null
+    private var heroSub: TextView? = null
+    private var heroBadge: TextView? = null
+    private var heroIcon: ImageView? = null
+    private var heroIconChip: FrameLayout? = null
+    private var heroPulseAnim: ValueAnimator? = null
+    private var appVersionText = ""
     private var lastIconVer = -1
+    private var lastHeroIconKey = ""
+
+    private var refreshBtn: MaterialButton? = null
+    private var refreshSpin: View? = null
+    private val hideRefreshBar = Runnable { stopRefreshSpinner() }
+
+    private var connectGuideCard: View? = null
+    private var connectGuideSpacer: View? = null
+
     private var lastLayoutSig = ""
     private var syncing = false
     private var isResumedVisible = false
     private var safeListeningPolling = false
+    private var ambientSliderDragging = false
 
-    private val slotViews = HashMap<String, LinearLayout>()
+    private val slotViews = LinkedHashMap<String, LinearLayout>()
     private var statusTransportTv: TextView? = null
     private var statusConnTv: TextView? = null
+    private var statusBattRow: View? = null
     private var statusBattTv: TextView? = null
+    private var battRowShown = false
+
     private var infoModelTv: TextView? = null
     private var infoFwTv: TextView? = null
     private var infoAddrTv: TextView? = null
     private var infoWearRow: View? = null
     private var infoWearTv: TextView? = null
+    private var wearRowShown = false
 
-    private val ancBtns = arrayOfNulls<LinearLayout>(3)
+    private var ancSubTv: TextView? = null
+    private val ancBtns = arrayOfNulls<FrameLayout>(3)
+    private val ancLabels = arrayOfNulls<TextView>(3)
+    private val ancIcons = arrayOfNulls<ImageView>(3)
     private var ambientBox: LinearLayout? = null
     private var ambientSlider: Slider? = null
     private var ambientValTv: TextView? = null
     private var ambientVoiceRow: View? = null
     private var ambientVoiceSw: MaterialSwitch? = null
+    private var ancOptionsDivider: View? = null
     private var windRow: View? = null
     private var windSw: MaterialSwitch? = null
     private var stcRow: View? = null
     private var stcSw: MaterialSwitch? = null
     private var stcSensRow: View? = null
+    private var stcSensValTv: TextView? = null
     private var stcOutRow: View? = null
+    private var stcOutValTv: TextView? = null
     private var adaptiveRow: View? = null
     private var adaptiveSw: MaterialSwitch? = null
     private var adaptiveSensRow: View? = null
+    private var adaptiveSensValTv: TextView? = null
 
     private var eqRow: View? = null
     private var eqSubTv: TextView? = null
@@ -96,24 +123,30 @@ class OverviewFragment : Fragment() {
     private var leaSw: MaterialSwitch? = null
     private var leaAlertShowing = false
 
+    private var multipointSubTv: TextView? = null
     private var multipointSw: MaterialSwitch? = null
-    private var multipointPeersBox: LinearLayout? = null
     private var multipointPairRow: View? = null
     private var multipointPairSw: MaterialSwitch? = null
+    private var multipointPairDivider: View? = null
+    private var multipointPeersBox: LinearLayout? = null
     private var multipointAlertShowing = false
+    private var lastPeersSig = ""
 
+    private var gestureSubTv: TextView? = null
     private var gestureBox: LinearLayout? = null
     private var lastGestureSig = ""
 
-    private var powerOffRow: View? = null
     private var safeListenRow: View? = null
-    private var safeListenTv: TextView? = null
+    private var safeListenChipTv: TextView? = null
     private var playbackRow: View? = null
     private var playbackTrackTv: TextView? = null
-    private var lastPeersSig = ""
+    private var playbackArtistTv: TextView? = null
+    private var playbackPlayBtn: MaterialButton? = null
+    private var powerOffRow: View? = null
 
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            stopRefreshSpinner()
             render(SonyEngineManager.state.value)
         }
     }
@@ -127,28 +160,100 @@ class OverviewFragment : Fragment() {
         Lang.refresh(act)
         pal = ThemeUtil.Palette(act)
         SonyEngineManager.ensureStarted(act)
+        appVersionText = resolveVersionText(act)
+        lastLayoutSig = ""
+        lastIconVer = -1
+        lastHeroIconKey = ""
+        lastPeersSig = ""
+        lastGestureSig = ""
 
-        val page = M3Ui.largeHeaderPage(act, pal, "SonyEar")
-        val box = LinearLayout(act).apply {
+        val floatingNav = act.getSharedPreferences("cfg", Context.MODE_PRIVATE).getInt("nav_mode", 1) == 1
+        val page = M3Ui.largeHeaderPage(act, pal, "SonyEar", expandedDp = M3Ui.HEADER_MEDIUM_DP)
+
+        val root = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(104))
+            setPadding(dp(16), dp(4), dp(16), dp(16))
+            setBackgroundColor(M3Ui.pageBackgroundColor(act, pal))
         }
 
-        // Hero status card
-        box.addView(buildHeroCard(act), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        // Hero StatusHeader card: shown only in floating bottom-pill mode; drawer mode hosts it inside MainActivity's drawer.
+        val heroPanel = buildHeroCard(act)
+        statusPanelView = heroPanel
+        if (floatingNav) {
+            root.addView(heroPanel, lpFull())
+            root.addView(spacer(dp(16)))
+        }
 
-        // Connect guide card
-        connectGuide = buildConnectGuide(act)
-        box.addView(connectGuide, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        // Connect guide card (shown when disconnected)
+        val guideCard = buildConnectGuide(act)
+        val guideSp = spacer(dp(16))
+        connectGuideCard = guideCard
+        connectGuideSpacer = guideSp
+        root.addView(guideCard, lpFull())
+        root.addView(guideSp)
 
-        // Dynamic card slots container
+        // Dynamic reorderable Sony cards host
         cardsRoot = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(cardsRoot)
+        root.addView(cardsRoot, lpFull())
 
         buildCardSlots(act)
         applyLayoutOrder()
 
-        page.sv.addView(box)
+        // Centered Refresh action button + LoadingIndicator (matches FxxkMoondrop, works in both floating nav and drawer modes)
+        val refreshBox = FrameLayout(act)
+        val rBtn = M3Ui.actionButton(
+            act,
+            Lang.t(act, "刷新状态", "重新整理", "Refresh"),
+            R.drawable.ic_refresh,
+            pal.secondaryContainer,
+            pal.onSecondaryContainer,
+            {
+                showRefreshBar()
+                SonyEngineManager.refreshBasics(force = true)
+            },
+            medium = false,
+        ).apply {
+            minWidth = dp(148)
+            minimumWidth = dp(148)
+        }
+        val rSpin = LoadingIndicator(act).apply {
+            indicatorSize = dp(20)
+            setIndicatorColor(pal.onSecondaryContainer)
+            visibility = View.GONE
+        }
+        refreshBox.addView(rBtn, FrameLayout.LayoutParams(-2, -2))
+        refreshBox.addView(rSpin, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+        refreshBtn = rBtn
+        refreshSpin = rSpin
+        root.addView(
+            refreshBox,
+            LinearLayout.LayoutParams(-2, -2).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
+            },
+        )
+
+        // Manage cards text link
+        val manageCardsBtn = M3Ui.textActionButton(
+            act,
+            pal,
+            Lang.t(act, "管理卡片", "管理卡片", "Manage cards"),
+        ) {
+            startActivity(Intent(act, OverviewCardsActivity::class.java))
+        }.apply {
+            textSize = 13f
+        }
+        root.addView(
+            manageCardsBtn,
+            LinearLayout.LayoutParams(-2, -2).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(2)
+            },
+        )
+
+        root.addView(spacer(dp(16)))
+
+        page.sv.addView(root)
         render(SonyEngineManager.state.value)
         return page.container
     }
@@ -173,14 +278,101 @@ class OverviewFragment : Fragment() {
     override fun onHiddenChanged(hidden: Boolean) {
         super.onHiddenChanged(hidden)
         isResumedVisible = isResumed && !hidden
-        syncSafeListeningPoll(SonyEngineManager.state.value)
+        val st = SonyEngineManager.state.value
+        if (!hidden && view != null) {
+            applyLayoutOrder()
+            render(st)
+        } else if (hidden) {
+            heroPulseAnim?.pause()
+            (activity as? MainActivity)?.setSwipeSuppressed(false)
+        }
+        syncSafeListeningPoll(st)
     }
 
     override fun onPause() {
         isResumedVisible = false
+        ambientSliderDragging = false
+        heroPulseAnim?.pause()
+        (activity as? MainActivity)?.setSwipeSuppressed(false)
         activity?.let { runCatching { it.unregisterReceiver(stateReceiver) } }
         syncSafeListeningPoll(SonyEngineManager.state.value)
         super.onPause()
+    }
+
+    override fun onDestroyView() {
+        heroPulseAnim?.cancel()
+        heroPulseAnim = null
+        refreshBtn?.removeCallbacks(hideRefreshBar)
+        refreshBtn = null
+        refreshSpin = null
+        statusPanelView = null
+        heroTitle = null
+        heroSub = null
+        heroBadge = null
+        heroIcon = null
+        heroIconChip = null
+        connectGuideCard = null
+        connectGuideSpacer = null
+        statusTransportTv = null
+        statusConnTv = null
+        statusBattRow = null
+        statusBattTv = null
+        infoModelTv = null
+        infoFwTv = null
+        infoAddrTv = null
+        infoWearRow = null
+        infoWearTv = null
+        ancSubTv = null
+        for (i in ancBtns.indices) {
+            ancBtns[i] = null
+            ancLabels[i] = null
+            ancIcons[i] = null
+        }
+        ambientBox = null
+        ambientSlider = null
+        ambientValTv = null
+        ambientVoiceRow = null
+        ambientVoiceSw = null
+        ancOptionsDivider = null
+        windRow = null
+        windSw = null
+        stcRow = null
+        stcSw = null
+        stcSensRow = null
+        stcSensValTv = null
+        stcOutRow = null
+        stcOutValTv = null
+        adaptiveRow = null
+        adaptiveSw = null
+        adaptiveSensRow = null
+        adaptiveSensValTv = null
+        eqRow = null
+        eqSubTv = null
+        dseeRow = null
+        dseeTitleTv = null
+        dseeSw = null
+        cqRow = null
+        cqSubTv = null
+        leaRow = null
+        leaSw = null
+        multipointSubTv = null
+        multipointSw = null
+        multipointPairRow = null
+        multipointPairSw = null
+        multipointPairDivider = null
+        multipointPeersBox = null
+        gestureSubTv = null
+        gestureBox = null
+        safeListenRow = null
+        safeListenChipTv = null
+        playbackRow = null
+        playbackTrackTv = null
+        playbackArtistTv = null
+        playbackPlayBtn = null
+        powerOffRow = null
+        slotViews.clear()
+        ambientSliderDragging = false
+        super.onDestroyView()
     }
 
     private fun syncSafeListeningPoll(s: SonyHeadphoneUiState) {
@@ -195,150 +387,226 @@ class OverviewFragment : Fragment() {
         }
     }
 
-    private fun buildHeroCard(act: Context): View {
-        val card = MaterialCardView(act).apply {
-            radius = dp(24).toFloat()
-            cardElevation = 0f
-            setCardBackgroundColor(pal.primary)
-            strokeWidth = 0
-        }
-        val root = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(14))
-        }
-        val topRow = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        heroIconChip = FrameLayout(act).apply {
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(0x33FFFFFF)
-            }
-            heroIcon = ImageView(act).apply {
-                setImageResource(R.drawable.ic_headphones)
-                setColorFilter(pal.onPrimary)
-            }
-            addView(heroIcon, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
-        }
-        topRow.addView(heroIconChip, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(14) })
-
-        val labels = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        heroTitle = TextView(act).apply {
-            textSize = 18f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onPrimary)
-            maxLines = 1
-        }
-        heroSub = TextView(act).apply {
-            textSize = 13f
-            setTextColor(pal.onPrimary)
-            alpha = 0.85f
-        }
-        labels.addView(heroTitle)
-        labels.addView(heroSub)
-        topRow.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
-
-        heroBadge = TextView(act).apply {
-            textSize = 11f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.primary)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(12).toFloat()
-                setColor(pal.onPrimary)
-            }
-            setPadding(dp(9), dp(4), dp(9), dp(4))
-            visibility = View.GONE
-        }
-        topRow.addView(heroBadge)
-        root.addView(topRow)
-
-        val btnRow = LinearLayout(act).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(10), 0, 0)
-        }
-        val menuBtn = TextView(act).apply {
-            text = Lang.t(act, "管理卡片", "管理卡片", "Manage cards")
-            textSize = 12f
-            setTextColor(pal.onPrimary)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
-            setOnClickListener { startActivity(Intent(act, OverviewCardsActivity::class.java)) }
-        }
-        val refreshBtn = TextView(act).apply {
-            text = Lang.t(act, "刷新状态", "重新整理", "Refresh")
-            textSize = 12f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.primary)
-            background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
-                setColor(pal.onPrimary)
-            }
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            setOnClickListener {
-                SonyEngineManager.refreshBasics(force = true)
-                Toast.makeText(act, Lang.t(act, "正在刷新…", "正在重新整理…", "Refreshing…"), Toast.LENGTH_SHORT).show()
-            }
-        }
-        btnRow.addView(menuBtn)
-        btnRow.addView(refreshBtn, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-        root.addView(btnRow)
-        card.addView(root)
-        return card
+    private fun resolveVersionText(ctx: Context): String = try {
+        val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+        val raw = (pi.versionName ?: "").removePrefix("alpha")
+        if (raw.isNotEmpty()) "V$raw" else ""
+    } catch (_: Throwable) {
+        ""
     }
 
-    private fun buildConnectGuide(act: Context): View {
-        val box = LinearLayout(act).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(16))
+    private fun showRefreshBar() {
+        val b = refreshBtn ?: return
+        val spin = refreshSpin ?: return
+        b.text = ""
+        b.icon = null
+        b.isEnabled = false
+        spin.visibility = View.VISIBLE
+        b.removeCallbacks(hideRefreshBar)
+        b.postDelayed(hideRefreshBar, 6000L)
+    }
+
+    private fun stopRefreshSpinner() {
+        val b = refreshBtn ?: return
+        val ctx = context ?: return
+        b.removeCallbacks(hideRefreshBar)
+        if (b.text.isNullOrEmpty()) b.text = Lang.t(ctx, "刷新状态", "重新整理", "Refresh")
+        if (b.icon == null) b.icon = M3Ui.moduleDrawable(ctx, R.drawable.ic_refresh)
+        refreshSpin?.visibility = View.GONE
+        b.isEnabled = true
+    }
+
+    private fun buildHeroCard(act: Context): BackdropBlurFrameLayout {
+        val heroRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
         }
-        box.addView(TextView(act).apply {
-            text = Lang.t(act, "尚未连接 Sony 耳机", "尚未連線 Sony 耳機", "No Sony headphones connected")
-            textSize = 15f
+
+        val iconChip = FrameLayout(act).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor((pal.onPrimary and 0x00FFFFFF) or 0x26000000)
+            }
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            clipToOutline = true
+        }
+        val iv = ImageView(act).apply {
+            setImageResource(R.drawable.ic_headphones)
+            imageTintList = ColorStateList.valueOf(pal.onPrimary)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+        }
+        iconChip.addView(iv, FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+        heroIconChip = iconChip
+        heroIcon = iv
+
+        if (Motion.animationsEnabled(act)) {
+            heroPulseAnim = ValueAnimator.ofFloat(1f, 1.05f).apply {
+                duration = 1900L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                addUpdateListener { a ->
+                    val v = a.animatedValue as Float
+                    heroIconChip?.scaleX = v
+                    heroIconChip?.scaleY = v
+                }
+            }
+        }
+
+        heroRow.addView(
+            iconChip,
+            LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(14) },
+        )
+
+        val texts = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.START
+        }
+        val title = TextView(act).apply {
+            textSize = 16f
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onSurface)
-        })
-        box.addView(TextView(act).apply {
-            text = Lang.t(
-                act,
-                "请连接已配对的 Sony 耳机，或点按下方按钮手动扫描连接。",
-                "請連線已配對的 Sony 耳機，或點按下方按鈕手動掃描連線。",
-                "Connect a paired Sony headset in Bluetooth settings or scan manually.",
+            setTextColor(pal.onPrimary)
+            text = Lang.t(act, "耳机未连接", "耳機未連線", "Disconnected")
+        }
+        val sub = TextView(act).apply {
+            textSize = 14f
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+            setTextColor((pal.onPrimary and 0x00FFFFFF) or 0xCC000000.toInt())
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.START
+            text = appVersionText
+        }
+        texts.addView(title)
+        texts.addView(spacer(dp(4)))
+        texts.addView(sub, LinearLayout.LayoutParams(-1, -2))
+        heroTitle = title
+        heroSub = sub
+        heroRow.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+
+        val badge = TextView(act).apply {
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(pal.primary)
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(20).toFloat()
+                setColor(pal.onPrimary)
+            }
+            visibility = View.GONE
+        }
+        heroBadge = badge
+        heroRow.addView(
+            badge,
+            LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) },
+        )
+
+        return M3Ui.wrapInTintedCard(
+            act,
+            pal,
+            heroRow,
+            pal.primary,
+            M3Ui.RADIUS_CARD,
+            minBlurAlpha = 145,
+        )
+    }
+
+    private fun buildConnectGuide(act: FragmentActivity): View {
+        val inner = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+        }
+
+        val chip = FrameLayout(act).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(pal.secondaryContainer)
+            }
+            addView(
+                ImageView(act).apply {
+                    setImageResource(R.drawable.ic_bluetooth)
+                    imageTintList = ColorStateList.valueOf(pal.onSecondaryContainer)
+                },
+                FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER),
             )
-            textSize = 13f
-            setTextColor(pal.onVariant)
-            setPadding(0, dp(4), 0, dp(12))
-        })
-        val actions = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+        }
+        inner.addView(chip, LinearLayout.LayoutParams(dp(48), dp(48)))
+        inner.addView(spacer(dp(12)))
+
+        inner.addView(
+            TextView(act).apply {
+                text = Lang.t(act, "尚未连接 Sony 耳机", "尚未連線 Sony 耳機", "No Sony headphones connected")
+                textSize = 16f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.onSurface)
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(-2, -2),
+        )
+        inner.addView(spacer(dp(6)))
+
+        inner.addView(
+            TextView(act).apply {
+                text = Lang.t(
+                    act,
+                    "连接已配对的 Sony 耳机，或点击下方按钮手动扫描连接。",
+                    "連線已配對的 Sony 耳機，或點擊下方按鈕手動掃描連線。",
+                    "Connect a paired Sony headset to view battery and controls.",
+                )
+                textSize = 13f
+                setTextColor(pal.onVariant)
+                gravity = Gravity.CENTER
+                setLineSpacing(dp(2).toFloat(), 1.2f)
+            },
+            lpFull(),
+        )
+        inner.addView(spacer(dp(14)))
+
+        val actions = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
         actions.addView(
-            M3Ui.filledButton(requireActivity(), pal, Lang.t(act, "蓝牙设置", "藍牙設定", "Bluetooth")) {
+            M3Ui.filledButton(act, pal, Lang.t(act, "蓝牙设置", "藍牙設定", "Bluetooth")) {
                 runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
             },
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) },
         )
         actions.addView(
-            M3Ui.tonalButton(requireActivity(), pal, Lang.t(act, "手动连接", "手動連線", "Manual")) {
+            M3Ui.tonalButton(act, pal, Lang.t(act, "手动连接", "手動連線", "Manual")) {
                 startActivity(Intent(act, ManualConnectActivity::class.java))
             },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
-        box.addView(actions)
-        return M3Ui.wrapInCard(act, pal, box)
+        inner.addView(actions, lpFull())
+
+        return M3Ui.wrapInCard(act, pal, inner)
     }
 
-    private fun buildCardSlots(act: androidx.fragment.app.FragmentActivity) {
-        slotViews[OverviewLayoutPrefs.CARD_STATUS_PANEL] = wrapSlot(buildStatusCard(act))
-        slotViews[OverviewLayoutPrefs.CARD_DEVICE_INFO] = wrapSlot(buildDeviceInfoCard(act))
-        slotViews[OverviewLayoutPrefs.CARD_ANC_CONTROL] = wrapSlot(buildAncCard(act))
-        slotViews[OverviewLayoutPrefs.CARD_SOUND_AUDIO] = wrapSlot(buildSoundAudioCard(act))
-        slotViews[OverviewLayoutPrefs.CARD_MULTIPOINT] = wrapSlot(buildMultipointCard(act))
-        slotViews[OverviewLayoutPrefs.CARD_TOUCH_GESTURE] = wrapSlot(buildGestureCard(act))
-        slotViews[OverviewLayoutPrefs.CARD_EXTRA_FEATURES] = wrapSlot(buildExtraCard(act))
+    private fun buildCardSlots(act: FragmentActivity) {
+        slotViews.clear()
+        slotViews[OverviewLayoutPrefs.CARD_STATUS_PANEL] = wrapSlot(buildStatusCard(act), 12)
+        slotViews[OverviewLayoutPrefs.CARD_DEVICE_INFO] = wrapSlot(buildDeviceInfoCard(act), 12)
+        slotViews[OverviewLayoutPrefs.CARD_ANC_CONTROL] = wrapSlot(buildAncCard(act), 12)
+        slotViews[OverviewLayoutPrefs.CARD_SOUND_AUDIO] = wrapSlot(buildSoundAudioCard(act), 12)
+        slotViews[OverviewLayoutPrefs.CARD_MULTIPOINT] = wrapSlot(buildMultipointCard(act), 12)
+        slotViews[OverviewLayoutPrefs.CARD_TOUCH_GESTURE] = wrapSlot(buildGestureCard(act), 12)
+        slotViews[OverviewLayoutPrefs.CARD_EXTRA_FEATURES] = wrapSlot(buildExtraCard(act), 12)
     }
 
-    private fun wrapSlot(view: View): LinearLayout = LinearLayout(requireContext()).apply {
+    private fun wrapSlot(view: View, bottomDp: Int): LinearLayout = LinearLayout(requireContext()).apply {
         orientation = LinearLayout.VERTICAL
-        addView(view, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        addView(view, lpFull())
+        addView(spacer(dp(bottomDp)))
     }
 
     private fun applyLayoutOrder() {
@@ -350,122 +618,332 @@ class OverviewFragment : Fragment() {
         lastLayoutSig = sig
         cardsRoot.removeAllViews()
         order.forEach { id ->
-            val v = slotViews[id] ?: return@forEach
-            if (id !in hidden) cardsRoot.addView(v)
+            val slot = slotViews[id] ?: return@forEach
+            if (id !in hidden) cardsRoot.addView(slot)
         }
     }
 
-    private fun buildStatusCard(act: androidx.fragment.app.FragmentActivity): View {
-        val (r1, v1) = kvRow(act, Lang.t(act, "Tandem 链路", "Tandem 鏈路", "Tandem transport"))
-        statusTransportTv = v1
-        val (r2, v2) = kvRow(act, Lang.t(act, "耳机连接", "耳機連線", "Connection"))
-        statusConnTv = v2
-        val (r3, v3) = kvRow(act, Lang.t(act, "电量", "電量", "Battery"))
-        statusBattTv = v3
-        return M3Ui.groupCard(act, pal, r1, r2, r3)
+    private fun buildStatusCard(act: FragmentActivity): View {
+        val (rTransport, vTransport) = makeStatusRow(
+            act,
+            R.drawable.ic_bluetooth,
+            Lang.t(act, "Tandem 链路", "Tandem 鏈路", "Tandem transport"),
+        )
+        statusTransportTv = vTransport
+        val (rConn, vConn) = makeStatusRow(
+            act,
+            R.drawable.ic_headphones,
+            Lang.t(act, "耳机连接", "耳機連線", "Connection"),
+        )
+        statusConnTv = vConn
+        val (rBatt, vBatt) = makeStatusRow(
+            act,
+            R.drawable.ic_battery_full,
+            Lang.t(act, "电量", "電量", "Battery"),
+        )
+        rBatt.visibility = View.GONE
+        battRowShown = false
+        statusBattRow = rBatt
+        statusBattTv = vBatt
+        return M3Ui.groupCard(act, pal, rTransport, rConn, rBatt)
     }
 
-    private fun buildDeviceInfoCard(act: androidx.fragment.app.FragmentActivity): View {
-        val (r1, v1) = kvRow(act, Lang.t(act, "型号", "型號", "Model"))
-        infoModelTv = v1
-        val (r2, v2) = kvRow(act, Lang.t(act, "固件版本", "韌體版本", "Firmware"))
-        infoFwTv = v2
-        val (r3, v3) = kvRow(act, Lang.t(act, "地址", "位址", "Address"))
-        infoAddrTv = v3
-        val (r4, v4) = kvRow(act, Lang.t(act, "佩戴状态", "配戴狀態", "Wearing status"))
-        infoWearRow = r4
-        infoWearTv = v4
-        return M3Ui.groupCard(act, pal, r1, r2, r3, r4)
+    private fun buildDeviceInfoCard(act: FragmentActivity): View {
+        val (rModel, vModel) = makeStatusRow(
+            act,
+            R.drawable.ic_devices,
+            Lang.t(act, "型号", "型號", "Model"),
+        )
+        infoModelTv = vModel
+        val (rFw, vFw) = makeStatusRow(
+            act,
+            R.drawable.ic_tune,
+            Lang.t(act, "固件版本", "韌體版本", "Firmware"),
+        )
+        infoFwTv = vFw
+        val (rAddr, vAddr) = makeStatusRow(
+            act,
+            R.drawable.ic_settings_ethernet,
+            Lang.t(act, "地址", "位址", "Address"),
+        )
+        infoAddrTv = vAddr
+        val (rWear, vWear) = makeStatusRow(
+            act,
+            R.drawable.ic_sensors,
+            Lang.t(act, "佩戴状态", "配戴狀態", "Wearing status"),
+        )
+        rWear.visibility = View.GONE
+        wearRowShown = false
+        infoWearRow = rWear
+        infoWearTv = vWear
+        return M3Ui.groupCard(act, pal, rModel, rFw, rAddr, rWear)
     }
 
-    private fun buildAncCard(act: androidx.fragment.app.FragmentActivity): View {
+    private fun makeStatusRow(
+        ctx: Context,
+        iconRes: Int,
+        title: String,
+    ): Pair<LinearLayout, TextView> {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            minimumHeight = dp(56)
+        }
+        val (chipBg, chipFg) = M3Ui.iconChipColors(pal, iconRes)
+        val iconChip = FrameLayout(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(chipBg)
+            }
+            addView(
+                ImageView(ctx).apply {
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(chipFg)
+                },
+                FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER),
+            )
+        }
+        row.addView(
+            iconChip,
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(16) },
+        )
+        row.addView(
+            TextView(ctx).apply {
+                text = title
+                textSize = 15f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.onSurface)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        val valTv = TextView(ctx).apply {
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(pal.onSecondaryContainer)
+            gravity = Gravity.CENTER
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14).toFloat()
+                setColor(pal.secondaryContainer)
+            }
+        }
+        row.addView(valTv, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        return row to valTv
+    }
+
+    private fun applyStatusChip(tv: TextView?, active: Boolean) {
+        val ctx = context ?: return
+        tv ?: return
+        val bg = tv.background as? GradientDrawable
+        if (active) {
+            bg?.setColor(pal.container)
+            bg?.setStroke(0, 0)
+            tv.setTextColor(pal.onContainer)
+        } else {
+            bg?.setColor(pal.surfaceContainerHighest)
+            bg?.setStroke(M3Ui.hairline(ctx), pal.cardStroke)
+            tv.setTextColor(pal.onVariant)
+        }
+    }
+
+    private fun buildAncCard(act: FragmentActivity): View {
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
+            clipChildren = false
+            clipToPadding = false
             setPadding(dp(16), dp(16), dp(16), dp(12))
         }
-        box.addView(TextView(act).apply {
-            text = Lang.t(act, "降噪与环境声", "降噪與環境聲", "Noise Control & Ambient")
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onSurface)
-            setPadding(0, 0, 0, dp(12))
-        })
 
-        // 3 M3 Expressive mode buttons: Off / ANC / Ambient
-        val btnRow = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
+        val (header, sub) = md3eCardHeader(
+            act,
+            pal,
+            R.drawable.ic_anc_on,
+            Lang.t(act, "降噪与环境声", "降噪與環境聲", "Noise Control & Ambient"),
+            Lang.t(act, "连接耳机后可切换", "連線耳機後可切換", "Connect headset to switch"),
+        )
+        ancSubTv = sub
+        box.addView(header, lpFull())
+        box.addView(md3eDivider(act, pal, topDp = 14, bottomDp = 12))
+
+        // 3 M3 Expressive pill buttons: Off / ANC / Ambient
+        val btnRow = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            clipChildren = false
+            clipToPadding = false
+        }
         val labels = SonyAncModel.modeNames(act)
         for (i in SonyAncModel.SUPPORTED_MODES.indices) {
             val mode = SonyAncModel.SUPPORTED_MODES[i]
-            val btn = LinearLayout(act).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(6), dp(10), dp(6), dp(10))
-                setOnClickListener { AncBridge.setAncMode(mode, "overview") }
-                val iv = ImageView(act).apply {
-                    tag = "m_icon"
-                    setImageResource(SonyAncModel.modeIconRes(mode))
+            val holder = FrameLayout(act)
+            val btn = MaterialButton(
+                act,
+                null,
+                com.google.android.material.R.attr.materialIconButtonStyle,
+            ).apply {
+                text = ""
+                isCheckable = true
+                isChecked = false
+                minWidth = 0
+                minimumWidth = 0
+                insetLeft = 0
+                insetRight = 0
+                insetTop = 0
+                insetBottom = 0
+                setPadding(0, 0, 0, 0)
+                tag = "anc_btn"
+                contentDescription = labels[mode]
+                M3Ui.attachPressMorph(act, this, 28f, 12f, checkedDp = 16f)
+                backgroundTintList = ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(pal.primary, pal.container),
+                )
+                setOnClickListener {
+                    AncBridge.setAncMode(mode, "overview")
+                    paintAncButtons(mode, ancEnabled = true)
                 }
-                addView(iv, LinearLayout.LayoutParams(dp(24), dp(24)).apply { bottomMargin = dp(4) })
-                addView(TextView(act).apply {
-                    tag = "m_text"
-                    text = labels[mode]
-                    textSize = 12f
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    maxLines = 1
-                })
             }
-            ancBtns[i] = btn
-            btnRow.addView(btn, LinearLayout.LayoutParams(0, -2, 1f).apply {
-                if (i < 2) marginEnd = dp(8)
-            })
-        }
-        box.addView(btnRow)
+            holder.addView(btn, FrameLayout.LayoutParams(-1, -1))
 
-        // Ambient sound slider (1..20) + focus on voice
+            val inner = LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                isClickable = false
+            }
+            val iv = ImageView(act).apply {
+                isClickable = false
+                setImageResource(SonyAncModel.modeIconRes(mode))
+                imageTintList = ColorStateList.valueOf(pal.onContainer)
+            }
+            inner.addView(iv, LinearLayout.LayoutParams(dp(18), dp(18)))
+            val lbl = TextView(act).apply {
+                text = labels[mode]
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = false
+                setTextColor(pal.onContainer)
+            }
+            inner.addView(
+                lbl,
+                LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(5) },
+            )
+            holder.addView(inner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+
+            ancBtns[i] = holder
+            ancIcons[i] = iv
+            ancLabels[i] = lbl
+
+            btnRow.addView(
+                holder,
+                LinearLayout.LayoutParams(0, dp(56), 1f).apply {
+                    leftMargin = if (i == 0) 0 else dp(3)
+                    rightMargin = if (i == SonyAncModel.SUPPORTED_MODES.lastIndex) 0 else dp(3)
+                },
+            )
+        }
+        box.addView(btnRow, lpFull())
+
+        // Ambient sound slider (1..20) + Focus on voice
         val amb = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(14), 0, 0)
             visibility = View.GONE
         }
-        val ambHead = LinearLayout(act).apply { orientation = LinearLayout.HORIZONTAL }
-        ambHead.addView(TextView(act).apply {
-            text = Lang.t(act, "环境声等级", "環境聲等級", "Ambient sound level")
-            textSize = 13f
-            setTextColor(pal.onSurface)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+        amb.addView(md3eDivider(act, pal, topDp = 12, bottomDp = 10))
+        val ambHead = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        ambHead.addView(
+            TextView(act).apply {
+                text = Lang.t(act, "环境声等级", "環境聲等級", "Ambient sound level")
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.onSurface)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
         val ambVal = TextView(act).apply {
-            textSize = 13f
+            text = "10"
+            textSize = 12f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.primary)
+            setTextColor(pal.onSecondaryContainer)
+            fontFeatureSettings = "tnum"
+            setPadding(dp(10), dp(3), dp(10), dp(3))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(pal.secondaryContainer)
+            }
         }
         ambientValTv = ambVal
-        ambHead.addView(ambVal)
-        amb.addView(ambHead)
+        ambHead.addView(ambVal, LinearLayout.LayoutParams(-2, -2))
+        amb.addView(ambHead, lpFull())
+
         val ambSlider = Slider(act).apply {
             valueFrom = 1f
             valueTo = 20f
             stepSize = 1f
             value = 10f
-            addOnChangeListener { _, v, _ ->
-                ambVal.text = v.toInt().toString()
+            isTickVisible = false
+            contentDescription = Lang.t(act, "环境声等级", "環境聲等級", "Ambient sound level")
+            setLabelFormatter { v -> v.toInt().toString() }
+            setOnTouchListener { v, ev ->
+                val main = activity as? MainActivity
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        main?.setSwipeSuppressed(true)
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        main?.setSwipeSuppressed(false)
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        main?.setSwipeSuppressed(false)
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                        ambientSliderDragging = false
+                    }
+                }
+                false
+            }
+            addOnChangeListener { _, v, fromUser ->
+                if (fromUser) ambVal.text = v.toInt().toString()
             }
             addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                override fun onStartTrackingTouch(slider: Slider) {}
+                override fun onStartTrackingTouch(slider: Slider) {
+                    (activity as? MainActivity)?.setSwipeSuppressed(true)
+                    slider.parent?.requestDisallowInterceptTouchEvent(true)
+                    ambientSliderDragging = true
+                }
+
                 override fun onStopTrackingTouch(slider: Slider) {
+                    (activity as? MainActivity)?.setSwipeSuppressed(false)
+                    slider.parent?.requestDisallowInterceptTouchEvent(false)
+                    ambientSliderDragging = false
                     if (!syncing) SonyControlBridge.setAmbientLevel(slider.value.toInt())
                 }
             })
         }
         ambientSlider = ambSlider
-        amb.addView(ambSlider)
+        amb.addView(ambSlider, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+
         val (vRow, vSw) = switchRowInline(act, Lang.t(act, "关注人声", "關注人聲", "Focus on voice")) { on ->
             SonyControlBridge.setAmbientVoiceMode(on)
         }
         ambientVoiceRow = vRow
         ambientVoiceSw = vSw
-        amb.addView(vRow)
+        amb.addView(vRow, lpFull())
         ambientBox = amb
-        box.addView(amb)
+        box.addView(amb, lpFull())
+
+        val ancDiv = md3eDivider(act, pal, topDp = 8, bottomDp = 4)
+        ancOptionsDivider = ancDiv
+        box.addView(ancDiv)
 
         // Wind noise reduction
         val (wRow, wSw) = switchRowInline(act, Lang.t(act, "抗风噪", "抗風噪", "Wind noise reduction")) { on ->
@@ -473,7 +951,7 @@ class OverviewFragment : Fragment() {
         }
         windRow = wRow
         windSw = wSw
-        box.addView(wRow)
+        box.addView(wRow, lpFull())
 
         // Speak-to-Chat
         val (sRow, sSw) = switchRowInline(act, Lang.t(act, "智能免摘 (Speak-to-Chat)", "智慧免摘 (Speak-to-Chat)", "Speak-to-Chat")) { on ->
@@ -481,9 +959,9 @@ class OverviewFragment : Fragment() {
         }
         stcRow = sRow
         stcSw = sSw
-        box.addView(sRow)
+        box.addView(sRow, lpFull())
 
-        val sSens = actionSubRow(act, Lang.t(act, "免摘灵敏度", "免摘靈敏度", "Detection sensitivity")) {
+        val (sSens, sSensVal) = actionSubRow(act, Lang.t(act, "免摘灵敏度", "免摘靈敏度", "Detection sensitivity")) {
             val opts = SmartTalkingDetectionSensitivity.entries.filter { it != SmartTalkingDetectionSensitivity.OUT_OF_RANGE }
             showChoiceDialog(
                 Lang.t(act, "免摘灵敏度", "免摘靈敏度", "Detection sensitivity"),
@@ -491,9 +969,10 @@ class OverviewFragment : Fragment() {
             ) { SonyControlBridge.setSpeakToChatSensitivity(opts[it]) }
         }
         stcSensRow = sSens
-        box.addView(sSens)
+        stcSensValTv = sSensVal
+        box.addView(sSens, lpFull())
 
-        val sOut = actionSubRow(act, Lang.t(act, "恢复播放时间", "恢復播放時間", "Time to close mode")) {
+        val (sOut, sOutVal) = actionSubRow(act, Lang.t(act, "恢复播放时间", "恢復播放時間", "Time to close mode")) {
             val opts = SmartTalkingModeOutTime.entries.filter { it != SmartTalkingModeOutTime.OUT_OF_RANGE }
             showChoiceDialog(
                 Lang.t(act, "恢复播放时间", "恢復播放時間", "Time to close mode"),
@@ -501,17 +980,18 @@ class OverviewFragment : Fragment() {
             ) { SonyControlBridge.setSpeakToChatModeOutTime(opts[it]) }
         }
         stcOutRow = sOut
-        box.addView(sOut)
+        stcOutValTv = sOutVal
+        box.addView(sOut, lpFull())
 
-        // Adaptive noise control
+        // Adaptive NC
         val (aRow, aSw) = switchRowInline(act, Lang.t(act, "自适应降噪", "自適應降噪", "Adaptive NC")) { on ->
             SonyControlBridge.setNoiseAdaptive(on)
         }
         adaptiveRow = aRow
         adaptiveSw = aSw
-        box.addView(aRow)
+        box.addView(aRow, lpFull())
 
-        val aSens = actionSubRow(act, Lang.t(act, "自适应灵敏度", "自適應靈敏度", "Adaptive sensitivity")) {
+        val (aSens, aSensVal) = actionSubRow(act, Lang.t(act, "自适应灵敏度", "自適應靈敏度", "Adaptive sensitivity")) {
             val opts = NoiseAdaptiveSensitivity.entries.toList()
             showChoiceDialog(
                 Lang.t(act, "自适应灵敏度", "自適應靈敏度", "Adaptive sensitivity"),
@@ -519,47 +999,105 @@ class OverviewFragment : Fragment() {
             ) { SonyControlBridge.setNoiseAdaptiveSensitivity(opts[it]) }
         }
         adaptiveSensRow = aSens
-        box.addView(aSens)
+        adaptiveSensValTv = aSensVal
+        box.addView(aSens, lpFull())
 
         return M3Ui.wrapInCard(act, pal, box)
     }
 
-    private fun buildSoundAudioCard(act: androidx.fragment.app.FragmentActivity): View {
+    private fun paintAncButtons(curMode: Int, ancEnabled: Boolean) {
+        val disBg = (pal.onSurface and 0x00FFFFFF) or 0x1A000000
+        val disFg = (pal.onSurface and 0x00FFFFFF) or 0x8A000000.toInt()
+        for (i in SonyAncModel.SUPPORTED_MODES.indices) {
+            val mode = SonyAncModel.SUPPORTED_MODES[i]
+            val active = ancEnabled && mode == curMode
+            val holder = ancBtns[i] ?: continue
+            holder.isEnabled = ancEnabled
+            val mb = holder.findViewWithTag<MaterialButton>("anc_btn")
+            mb?.isEnabled = ancEnabled
+            mb?.isChecked = active
+            mb?.backgroundTintList = if (ancEnabled) {
+                ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(pal.primary, pal.container),
+                )
+            } else {
+                ColorStateList.valueOf(disBg)
+            }
+            val fg = if (!ancEnabled) disFg else if (active) pal.onPrimary else pal.onContainer
+            ancIcons[i]?.imageTintList = ColorStateList.valueOf(fg)
+            ancLabels[i]?.setTextColor(fg)
+        }
+    }
+
+    private fun buildSoundAudioCard(act: FragmentActivity): View {
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(10))
+            setPadding(0, dp(16), 0, dp(10))
         }
-        box.addView(TextView(act).apply {
-            text = Lang.t(act, "音质与连接", "音質與連線", "Sound & Connection")
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onSurface)
-            setPadding(0, 0, 0, dp(6))
-        })
 
-        val eq = M3Ui.listRow(
-            act, pal, R.drawable.ic_eq,
-            Lang.t(act, "均衡器", "等化器", "Equalizer"),
-            "",
+        val (header, _) = md3eCardHeader(
+            act,
+            pal,
+            R.drawable.ic_eq,
+            Lang.t(act, "音质与连接", "音質與連線", "Sound & Connection"),
             null,
-        ) { startActivity(Intent(act, EqEditorActivity::class.java)) }
-        eqRow = eq
-        eqSubTv = findRowSecondText(eq)
-        box.addView(eq)
+        )
+        box.addView(
+            header,
+            lpFull().apply {
+                leftMargin = dp(16)
+                rightMargin = dp(16)
+            },
+        )
+        box.addView(
+            md3eDivider(act, pal, topDp = 14, bottomDp = 4).apply {
+                (layoutParams as LinearLayout.LayoutParams).apply {
+                    leftMargin = dp(16)
+                    rightMargin = dp(16)
+                }
+            },
+        )
 
-        val (dRow, dSw, dTitle) = switchRowWithTitle(act, "DSEE") { on ->
-            SonyControlBridge.setUpscalingEnabled(on)
+        val (eqR, _, eqSub) = md3eListRow(
+            act,
+            R.drawable.ic_eq,
+            Lang.t(act, "均衡器", "等化器", "Equalizer"),
+            "—",
+            trailing = M3Ui.chevron(act, pal.onVariant),
+        ) {
+            startActivity(Intent(act, EqEditorActivity::class.java))
+        }
+        eqRow = eqR
+        eqSubTv = eqSub
+        box.addView(eqR, lpFull())
+
+        val dSw = MaterialSwitch(act).apply {
+            M3Ui.standardSwitch(this, pal)
+            setOnCheckedChangeListener { _, checked ->
+                if (!syncing) SonyControlBridge.setUpscalingEnabled(checked)
+            }
+        }
+        val (dRow, dTitle, _) = md3eListRow(
+            act,
+            R.drawable.ic_dsee,
+            "DSEE",
+            null,
+            trailing = dSw,
+        ) {
+            if (dSw.isEnabled) dSw.toggle()
         }
         dseeRow = dRow
-        dseeSw = dSw
         dseeTitleTv = dTitle
-        box.addView(dRow)
+        dseeSw = dSw
+        box.addView(dRow, lpFull())
 
-        val cq = M3Ui.listRow(
-            act, pal, R.drawable.ic_speed,
+        val (cqR, _, cqSub) = md3eListRow(
+            act,
+            R.drawable.ic_speed,
             Lang.t(act, "连接质量", "連線品質", "Connection quality"),
-            "",
-            null,
+            "—",
+            trailing = M3Ui.chevron(act, pal.onVariant),
         ) {
             val opts = listOf(ConnectionQualityMode.SOUND_QUALITY_PRIOR, ConnectionQualityMode.CONNECTION_QUALITY_PRIOR)
             val labels = arrayOf(
@@ -570,123 +1108,252 @@ class OverviewFragment : Fragment() {
                 SonyControlBridge.setConnectionQuality(opts[it])
             }
         }
-        cqRow = cq
-        cqSubTv = findRowSecondText(cq)
-        box.addView(cq)
+        cqRow = cqR
+        cqSubTv = cqSub
+        box.addView(cqR, lpFull())
 
-        val (lRow, lSw) = switchRowInline(act, "LE Audio (LC3)") { on ->
-            SonyControlBridge.setLeAudioEnabled(on)
+        val lSw = MaterialSwitch(act).apply {
+            M3Ui.standardSwitch(this, pal)
+            setOnCheckedChangeListener { _, checked ->
+                if (!syncing) SonyControlBridge.setLeAudioEnabled(checked)
+            }
+        }
+        val (lRow, _, _) = md3eListRow(
+            act,
+            R.drawable.ic_bluetooth,
+            "LE Audio (LC3)",
+            null,
+            trailing = lSw,
+        ) {
+            if (lSw.isEnabled) lSw.toggle()
         }
         leaRow = lRow
         leaSw = lSw
-        box.addView(lRow)
+        box.addView(lRow, lpFull())
 
         return M3Ui.wrapInCard(act, pal, box)
     }
 
-    private fun buildMultipointCard(act: androidx.fragment.app.FragmentActivity): View {
+    private fun buildMultipointCard(act: FragmentActivity): View {
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(12))
+            setPadding(dp(16), dp(16), dp(16), dp(12))
         }
-        box.addView(TextView(act).apply {
-            text = Lang.t(act, "双设备管理", "雙裝置管理", "Multipoint")
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onSurface)
-            setPadding(0, 0, 0, dp(4))
-        })
-        val (mRow, mSw) = switchRowInline(act, Lang.t(act, "同时连接 2 台设备", "同時連線 2 台裝置", "Connect to 2 devices")) { on ->
-            SonyControlBridge.setMultipointEnabled(on)
+
+        val mpSw = MaterialSwitch(act).apply {
+            contentDescription = Lang.t(act, "双设备管理", "雙裝置管理", "Multipoint")
+            M3Ui.standardSwitch(this, pal)
+            setOnCheckedChangeListener { _, checked ->
+                if (!syncing) SonyControlBridge.setMultipointEnabled(checked)
+            }
         }
-        multipointSw = mSw
-        box.addView(mRow)
+        multipointSw = mpSw
+        val (header, sub) = md3eCardHeader(
+            act,
+            pal,
+            R.drawable.ic_devices,
+            Lang.t(act, "双设备管理", "雙裝置管理", "Multipoint"),
+            Lang.t(act, "同时连接 2 台设备", "同時連線 2 台裝置", "Connect to 2 devices"),
+            mpSw,
+        )
+        multipointSubTv = sub
+        box.addView(header, lpFull())
+
+        box.addView(md3eDivider(act, pal, topDp = 14, bottomDp = 6))
 
         val (pRow, pSw) = switchRowInline(act, Lang.t(act, "配对模式", "配對模式", "Pairing mode")) { on ->
             SonyControlBridge.setMultipointPairingMode(on)
         }
         multipointPairRow = pRow
         multipointPairSw = pSw
-        box.addView(pRow)
+        box.addView(pRow, lpFull())
 
-        multipointPeersBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(multipointPeersBox)
+        val mpDiv = md3eDivider(act, pal, topDp = 6, bottomDp = 10)
+        multipointPairDivider = mpDiv
+        box.addView(mpDiv)
+
+        box.addView(
+            TextView(act).apply {
+                text = Lang.t(act, "已连接设备", "已連線裝置", "Connected devices")
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.primary)
+                setPadding(dp(2), 0, 0, dp(2))
+            },
+            lpFull(),
+        )
+
+        val peersBox = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        multipointPeersBox = peersBox
+        box.addView(peersBox, lpFull())
+
         return M3Ui.wrapInCard(act, pal, box)
     }
 
-    private fun buildGestureCard(act: androidx.fragment.app.FragmentActivity): View {
+    private fun buildGestureCard(act: FragmentActivity): View {
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(12))
+            setPadding(dp(16), dp(16), dp(16), dp(12))
         }
-        box.addView(TextView(act).apply {
-            text = Lang.t(act, "手势与快捷操作", "手勢與快捷操作", "Gestures & Quick Access")
-            textSize = 15f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onSurface)
-            setPadding(0, 0, 0, dp(6))
-        })
-        gestureBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(gestureBox)
+        val (header, sub) = md3eCardHeader(
+            act,
+            pal,
+            R.drawable.ic_touch_app,
+            Lang.t(act, "手势与快捷操作", "手勢與快捷操作", "Gestures & Quick Access"),
+            null,
+        )
+        gestureSubTv = sub
+        box.addView(header, lpFull())
+        box.addView(md3eDivider(act, pal, topDp = 14, bottomDp = 4))
+
+        val gBox = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        gestureBox = gBox
+        box.addView(gBox, lpFull())
+
         return M3Ui.wrapInCard(act, pal, box)
     }
 
-    private fun buildExtraCard(act: androidx.fragment.app.FragmentActivity): View {
+    private fun buildExtraCard(act: FragmentActivity): View {
         val box = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(14), dp(16), dp(10))
+            setPadding(0, dp(16), 0, dp(10))
         }
-        box.addView(TextView(act).apply {
-            text = Lang.t(act, "更多功能", "更多功能", "More Controls")
-            textSize = 15f
+
+        val (header, _) = md3eCardHeader(
+            act,
+            pal,
+            R.drawable.ic_bolt,
+            Lang.t(act, "更多功能", "更多功能", "More Controls"),
+            null,
+        )
+        box.addView(
+            header,
+            lpFull().apply {
+                leftMargin = dp(16)
+                rightMargin = dp(16)
+            },
+        )
+        box.addView(
+            md3eDivider(act, pal, topDp = 14, bottomDp = 6).apply {
+                (layoutParams as LinearLayout.LayoutParams).apply {
+                    leftMargin = dp(16)
+                    rightMargin = dp(16)
+                }
+            },
+        )
+
+        // Safe Listening live dB readout
+        val slChip = TextView(act).apply {
+            text = "--"
+            textSize = 12f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(pal.onSurface)
-            setPadding(0, 0, 0, dp(6))
-        })
+            fontFeatureSettings = "tnum"
+            setTextColor(pal.onSecondaryContainer)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(12).toFloat()
+                setColor(pal.secondaryContainer)
+            }
+        }
+        val (slRow, _, _) = md3eListRow(
+            act,
+            R.drawable.ic_volume_up,
+            Lang.t(act, "安全聆听", "安全聆聽", "Safe Listening"),
+            Lang.t(act, "实时声压级", "即時聲壓級", "Live sound pressure"),
+            trailing = slChip,
+            onClick = null,
+        )
+        safeListenRow = slRow
+        safeListenChipTv = slChip
+        box.addView(slRow, lpFull())
 
-        val sl = M3Ui.listRow(act, pal, R.drawable.ic_volume_up, Lang.t(act, "安全聆听", "安全聆聽", "Safe Listening"), "--", null, null)
-        safeListenRow = sl
-        safeListenTv = findRowSecondText(sl)
-        box.addView(sl)
-
+        // Playback control bar
         val pb = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
         }
-        val track = TextView(act).apply {
-            textSize = 13f
+        val trackTv = TextView(act).apply {
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(pal.onSurface)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        val artistTv = TextView(act).apply {
+            textSize = 12f
             setTextColor(pal.onVariant)
-            maxLines = 1
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+            visibility = View.GONE
         }
-        playbackTrackTv = track
-        pb.addView(track)
+        playbackTrackTv = trackTv
+        playbackArtistTv = artistTv
+        pb.addView(trackTv, lpFull())
+        pb.addView(artistTv, lpFull())
+
         val pBtns = LinearLayout(act).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, 0)
+            setPadding(0, dp(10), 0, dp(2))
         }
-        listOf(
-            R.drawable.ic_skip_previous to { SonyControlBridge.playbackPrevious() },
-            R.drawable.ic_play_arrow to { SonyControlBridge.playbackPlayPause() },
-            R.drawable.ic_skip_next to { SonyControlBridge.playbackNext() },
-        ).forEach { (icon, action) ->
-            val iv = ImageView(act).apply {
-                setImageResource(icon)
-                setColorFilter(pal.primary)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                setOnClickListener { action() }
+        fun makeMediaBtn(iconRes: Int, desc: String, primary: Boolean, onClick: () -> Unit): MaterialButton {
+            return MaterialButton(
+                act,
+                null,
+                com.google.android.material.R.attr.materialIconButtonStyle,
+            ).apply {
+                text = ""
+                setIconResource(iconRes)
+                iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+                iconPadding = 0
+                iconSize = dp(if (primary) 24 else 22)
+                iconTint = ColorStateList.valueOf(if (primary) pal.onPrimary else pal.onContainer)
+                backgroundTintList = ColorStateList.valueOf(if (primary) pal.primary else pal.container)
+                insetLeft = 0
+                insetRight = 0
+                insetTop = 0
+                insetBottom = 0
+                setPadding(0, 0, 0, 0)
+                contentDescription = desc
+                M3Ui.attachPressMorph(act, this, if (primary) 24f else 22f, 12f)
+                setOnClickListener { onClick() }
             }
-            pBtns.addView(iv, LinearLayout.LayoutParams(dp(48), dp(40)).apply { marginEnd = dp(8) })
         }
-        pb.addView(pBtns)
+        val prevBtn = makeMediaBtn(
+            R.drawable.ic_skip_previous,
+            Lang.t(act, "上一曲", "上一曲", "Previous"),
+            primary = false,
+        ) { SonyControlBridge.playbackPrevious() }
+        val playBtn = makeMediaBtn(
+            R.drawable.ic_play_arrow,
+            Lang.t(act, "播放/暂停", "播放/暫停", "Play / Pause"),
+            primary = true,
+        ) { SonyControlBridge.playbackPlayPause() }
+        val nextBtn = makeMediaBtn(
+            R.drawable.ic_skip_next,
+            Lang.t(act, "下一曲", "下一曲", "Next"),
+            primary = false,
+        ) { SonyControlBridge.playbackNext() }
+        playbackPlayBtn = playBtn
+        pBtns.addView(prevBtn, LinearLayout.LayoutParams(dp(48), dp(44)).apply { marginEnd = dp(10) })
+        pBtns.addView(playBtn, LinearLayout.LayoutParams(dp(64), dp(48)).apply { marginEnd = dp(10) })
+        pBtns.addView(nextBtn, LinearLayout.LayoutParams(dp(48), dp(44)))
+        pb.addView(pBtns, lpFull())
         playbackRow = pb
-        box.addView(pb)
+        box.addView(pb, lpFull())
 
+        // Power Off row
         val off = M3Ui.listRow(
-            act, pal, R.drawable.ic_power_off,
+            act,
+            pal,
+            R.drawable.ic_power_off,
             Lang.t(act, "耳机关机", "耳機關機", "Power off headset"),
             Lang.t(act, "向耳机发送 USER_POWER_OFF 指令", "向耳機傳送 USER_POWER_OFF 指令", "Send USER_POWER_OFF command"),
-            null,
+            M3Ui.chevron(act, pal.onVariant),
         ) {
             M3Blur.showAlertDialog(
                 MaterialAlertDialogBuilder(act)
@@ -700,78 +1367,74 @@ class OverviewFragment : Fragment() {
             )
         }
         powerOffRow = off
-        box.addView(off)
+        box.addView(off, lpFull())
 
         return M3Ui.wrapInCard(act, pal, box)
     }
 
     private fun render(s: SonyHeadphoneUiState) {
         val ctx = context ?: return
+        val act = activity ?: return
         val dev = s.connectedDevice
         val connected = dev != null
         val capsKnown = s.capabilitiesKnown
+        val hidden = OverviewLayoutPrefs.loadHidden(ctx)
 
-        // Hero card
-        if (connected) {
-            heroTitle.text = dev.name.ifBlank { s.deviceInfo.modelName ?: "Sony Headphones" }
-            heroSub.text = BatteryStore.formatSummary(ctx, dev.address)
-            val codec = s.soundQualityState.codec?.name?.takeIf { it != "OTHER" && it != "UNSETTLED" }
-            val dseeTag = if (s.soundQualityState.dseeActive) " · DSEE" else ""
-            if (codec != null) {
-                heroBadge.text = codec + dseeTag
-                heroBadge.visibility = View.VISIBLE
-            } else if (s.soundQualityState.dseeActive) {
-                heroBadge.text = "DSEE"
-                heroBadge.visibility = View.VISIBLE
-            } else {
-                heroBadge.visibility = View.GONE
-            }
-            val iconVer = IconStore.version(ctx)
-            if (iconVer != lastIconVer) {
-                lastIconVer = iconVer
-                val f = IconStore.effectiveFile(ctx)
-                val bmp = f?.let { runCatching { BitmapFactory.decodeFile(it.absolutePath) }.getOrNull() }
-                if (bmp != null) {
-                    heroIcon.setImageBitmap(bmp)
-                    heroIcon.clearColorFilter()
-                } else {
-                    heroIcon.setImageResource(R.drawable.ic_headphones)
-                    heroIcon.setColorFilter(pal.onPrimary)
-                }
-            }
-        } else {
-            heroTitle.text = Lang.t(ctx, "耳机未连接", "耳機未連線", "Disconnected")
-            heroSub.text = if (KeepAlive.enabled(ctx)) {
-                Lang.t(ctx, "等待 Sony 耳机连接…", "等待 Sony 耳機連線…", "Waiting for Sony headphones…")
-            } else {
-                Lang.t(ctx, "后台监听已关闭", "背景監聽已關閉", "Background monitor off")
-            }
-            heroBadge.visibility = View.GONE
-            heroIcon.setImageResource(R.drawable.ic_headphones)
-            heroIcon.setColorFilter(pal.onPrimary)
-            lastIconVer = -1
-        }
+        // Hero StatusHeader card
+        renderHero(ctx, s, connected)
 
-        connectGuide.visibility = if (connected) View.GONE else View.VISIBLE
+        // Connect guide card
+        val guideVis = if (connected) View.GONE else View.VISIBLE
+        connectGuideCard?.visibility = guideVis
+        connectGuideSpacer?.visibility = guideVis
 
         // Status card
-        statusTransportTv?.text = s.connectionInfo?.transport ?: "--"
+        val transport = s.connectionInfo?.transport?.takeIf { it.isNotBlank() }
+        statusTransportTv?.text = transport ?: "—"
+        applyStatusChip(statusTransportTv, connected && transport != null)
         statusConnTv?.text = if (connected) {
             if (capsKnown) Lang.t(ctx, "已就绪", "已就緒", "Ready")
             else Lang.t(ctx, "探测能力中…", "探測能力中…", "Probing…")
-        } else Lang.t(ctx, "未连接", "未連線", "Disconnected")
-        statusBattTv?.text = if (connected) BatteryStore.formatSummary(ctx, dev.address) else "--"
+        } else {
+            Lang.t(ctx, "未连接", "未連線", "Disconnected")
+        }
+        applyStatusChip(statusConnTv, connected)
+
+        val showBatt = connected
+        if (showBatt) {
+            val resolved = BatteryStore.resolve(dev.address)
+            statusBattTv?.text = BatteryStore.formatSummary(ctx, resolved)
+            applyStatusChip(statusBattTv, resolved.hasAny)
+        }
+        statusBattRow?.let { row ->
+            if (showBatt != battRowShown || !row.isLaidOut) {
+                battRowShown = showBatt
+                M3Ui.setRowVisible(row, showBatt, animate = row.isLaidOut)
+            }
+        }
 
         // Device info card
-        val hidden = OverviewLayoutPrefs.loadHidden(ctx)
         slotViews[OverviewLayoutPrefs.CARD_DEVICE_INFO]?.visibility =
             if (connected && OverviewLayoutPrefs.CARD_DEVICE_INFO !in hidden) View.VISIBLE else View.GONE
-        infoModelTv?.text = s.deviceInfo.modelName ?: dev?.name ?: "--"
-        infoFwTv?.text = s.deviceInfo.firmwareVersion ?: "--"
-        infoAddrTv?.text = dev?.address ?: "--"
+        infoModelTv?.text = s.deviceInfo.modelName ?: dev?.name ?: "—"
+        applyStatusChip(infoModelTv, connected)
+        val fw = s.deviceInfo.firmwareVersion?.takeIf { it.isNotBlank() }
+        infoFwTv?.text = fw ?: "—"
+        applyStatusChip(infoFwTv, fw != null)
+        infoAddrTv?.text = dev?.address ?: "—"
+        applyStatusChip(infoAddrTv, connected)
         val wear = s.wearingState.status?.takeIf { it.isNotBlank() }
-        infoWearRow?.visibility = if (wear != null) View.VISIBLE else View.GONE
-        infoWearTv?.text = wear ?: ""
+        if (wear != null) {
+            infoWearTv?.text = wear
+            applyStatusChip(infoWearTv, true)
+        }
+        infoWearRow?.let { row ->
+            val showWear = wear != null
+            if (showWear != wearRowShown || !row.isLaidOut) {
+                wearRowShown = showWear
+                M3Ui.setRowVisible(row, showWear, animate = row.isLaidOut)
+            }
+        }
 
         syncing = true
         try {
@@ -781,23 +1444,22 @@ class OverviewFragment : Fragment() {
                 if (hasAnc && OverviewLayoutPrefs.CARD_ANC_CONTROL !in hidden) View.VISIBLE else View.GONE
             if (hasAnc) {
                 val curMode = SonyAncModel.toUiMode(s.noiseControlState.controlMode)
-                for (i in SonyAncModel.SUPPORTED_MODES.indices) {
-                    val mode = SonyAncModel.SUPPORTED_MODES[i]
-                    val active = mode == curMode
-                    val btn = ancBtns[i] ?: continue
-                    btn.background = GradientDrawable().apply {
-                        cornerRadius = dp(if (active) 24 else 14).toFloat()
-                        setColor(if (active) pal.primary else pal.container)
-                    }
-                    val fg = if (active) pal.onPrimary else pal.onContainer
-                    btn.findViewWithTag<ImageView>("m_icon")?.imageTintList = ColorStateList.valueOf(fg)
-                    btn.findViewWithTag<TextView>("m_text")?.setTextColor(fg)
+                ancSubTv?.text = if (SonyAncModel.isValidMode(curMode)) {
+                    SonyAncModel.modeLabel(curMode, ctx)
+                } else {
+                    Lang.t(ctx, "读取中…", "讀取中…", "Loading…")
                 }
+                paintAncButtons(curMode, ancEnabled = true)
+
                 val isAmb = curMode == SonyAncModel.UI_MODE_AMBIENT
                 ambientBox?.visibility = if (isAmb) View.VISIBLE else View.GONE
                 val lvl = (s.noiseControlState.ambientLevel ?: 10).coerceIn(1, 20)
-                ambientSlider?.value = lvl.toFloat()
-                ambientValTv?.text = lvl.toString()
+                if (!ambientSliderDragging) {
+                    ambientSlider?.let { sl ->
+                        if (sl.value.toInt() != lvl) sl.value = lvl.toFloat()
+                    }
+                    ambientValTv?.text = lvl.toString()
+                }
                 ambientVoiceRow?.visibility =
                     if (SonyEngineManager.supportsFeature(s, HeadphoneFeature.AMBIENT_VOICE_MODE)) View.VISIBLE else View.GONE
                 ambientVoiceSw?.isChecked = s.noiseControlState.ambientVoiceMode
@@ -809,13 +1471,19 @@ class OverviewFragment : Fragment() {
                 val stcSup = SonyEngineManager.supportsFeature(s, HeadphoneFeature.SPEAK_TO_CHAT)
                 stcRow?.visibility = if (stcSup) View.VISIBLE else View.GONE
                 stcSw?.isChecked = s.speakToChatState.enabled
-                stcSensRow?.visibility = if (stcSup && s.speakToChatState.enabled) View.VISIBLE else View.GONE
-                stcOutRow?.visibility = if (stcSup && s.speakToChatState.enabled) View.VISIBLE else View.GONE
+                val showStcSub = stcSup && s.speakToChatState.enabled
+                stcSensRow?.visibility = if (showStcSub) View.VISIBLE else View.GONE
+                stcSensValTv?.text = stcSensitivityLabel(ctx, s.speakToChatState.sensitivity)
+                stcOutRow?.visibility = if (showStcSub) View.VISIBLE else View.GONE
+                stcOutValTv?.text = stcOutTimeLabel(ctx, s.speakToChatState.modeOutTime)
 
                 val adpSup = SonyEngineManager.supportsFeature(s, HeadphoneFeature.NOISE_ADAPTIVE)
                 adaptiveRow?.visibility = if (adpSup) View.VISIBLE else View.GONE
                 adaptiveSw?.isChecked = s.noiseControlState.noiseAdaptiveEnabled
-                adaptiveSensRow?.visibility = if (adpSup && s.noiseControlState.noiseAdaptiveEnabled) View.VISIBLE else View.GONE
+                adaptiveSensRow?.visibility =
+                    if (adpSup && s.noiseControlState.noiseAdaptiveEnabled) View.VISIBLE else View.GONE
+                adaptiveSensValTv?.text = adaptiveSensitivityLabel(ctx, s.noiseControlState.noiseAdaptiveSensitivity)
+                ancOptionsDivider?.visibility = if (windSup || stcSup || adpSup) View.VISIBLE else View.GONE
             }
 
             // Sound & Audio card
@@ -838,13 +1506,14 @@ class OverviewFragment : Fragment() {
             }
             dseeSw?.isChecked = s.upscalingEnabled == true
             cqRow?.visibility = if (hasCq) View.VISIBLE else View.GONE
-            cqRow?.isEnabled = !s.connectionQualitySwitching && s.connectionQualityEnabled != false
-            cqRow?.alpha = if (s.connectionQualitySwitching || s.connectionQualityEnabled == false) 0.5f else 1f
+            val cqEnabled = !s.connectionQualitySwitching && s.connectionQualityEnabled != false
+            cqRow?.isEnabled = cqEnabled
+            cqRow?.alpha = if (cqEnabled) 1f else 0.5f
             cqSubTv?.text = when (s.connectionQualityMode) {
                 ConnectionQualityMode.SOUND_QUALITY_PRIOR -> Lang.t(ctx, "声音质量优先", "聲音品質優先", "Sound quality")
                 ConnectionQualityMode.CONNECTION_QUALITY_PRIOR -> Lang.t(ctx, "稳定连接优先", "穩定連線優先", "Stable connection")
                 ConnectionQualityMode.LOW_LATENCY_PRIOR_BETA -> Lang.t(ctx, "低延迟", "低延遲", "Low latency")
-                null -> "--"
+                null -> "—"
             }
             leaRow?.visibility = if (hasLea) View.VISIBLE else View.GONE
             leaSw?.isChecked = s.leaState.enabled?.contains("ENABLE", ignoreCase = true) == true
@@ -852,7 +1521,12 @@ class OverviewFragment : Fragment() {
                 leaAlertShowing = true
                 showConfirmDialog(
                     Lang.t(ctx, "切换 LE Audio？", "切換 LE Audio？", "Switch LE Audio?"),
-                    Lang.t(ctx, "切换连接模式可能会导致耳机短暂断开重连。", "切換連線模式可能會導致耳機短暫中斷重連。", "Changing LE Audio mode may temporarily reconnect your headset."),
+                    Lang.t(
+                        ctx,
+                        "切换连接模式可能会导致耳机短暂断开重连。",
+                        "切換連線模式可能會導致耳機短暫中斷重連。",
+                        "Changing LE Audio mode may temporarily reconnect your headset.",
+                    ),
                     onConfirm = { SonyControlBridge.replyLeAudioAlert(true) },
                     onCancel = { SonyControlBridge.replyLeAudioAlert(false) },
                     onDismiss = { leaAlertShowing = false },
@@ -868,13 +1542,24 @@ class OverviewFragment : Fragment() {
                 val mp = s.multipointState
                 val mpOn = mp.pendingMultipointToggle ?: mp.multipointEnabled ?: mp.enabled ?: false
                 multipointSw?.isChecked = mpOn
+                multipointSubTv?.text = if (mpOn) {
+                    Lang.t(ctx, "已开启", "已開啟", "On")
+                } else {
+                    Lang.t(ctx, "已关闭", "已關閉", "Off")
+                }
                 multipointPairRow?.visibility = if (mp.supported) View.VISIBLE else View.GONE
+                multipointPairDivider?.visibility = if (mp.supported) View.VISIBLE else View.GONE
                 multipointPairSw?.isChecked = mp.pairingMode
                 if (mp.pendingAlertMessageType != null && !multipointAlertShowing) {
                     multipointAlertShowing = true
                     showConfirmDialog(
                         Lang.t(ctx, "确认双设备变更？", "確認雙裝置變更？", "Confirm multipoint change?"),
-                        Lang.t(ctx, "耳机需要确认此多点连接设置变更。", "耳機需要確認此多點連線設定變更。", "Your headset requires confirmation for this multipoint change."),
+                        Lang.t(
+                            ctx,
+                            "耳机需要确认此多点连接设置变更。",
+                            "耳機需要確認此多點連線設定變更。",
+                            "Your headset requires confirmation for this multipoint change.",
+                        ),
                         onConfirm = { SonyControlBridge.replyMultipointAlert(true) },
                         onCancel = { SonyControlBridge.replyMultipointAlert(false) },
                         onDismiss = { multipointAlertShowing = false },
@@ -883,25 +1568,7 @@ class OverviewFragment : Fragment() {
                 val peerSig = mp.connectedDevices.joinToString("|") { "${it.address}:${it.name}:${it.connectedStatus}" }
                 if (peerSig != lastPeersSig) {
                     lastPeersSig = peerSig
-                    multipointPeersBox?.removeAllViews()
-                    mp.connectedDevices.forEach { peer ->
-                        val row = LinearLayout(ctx).apply {
-                            orientation = LinearLayout.HORIZONTAL
-                            gravity = Gravity.CENTER_VERTICAL
-                            setPadding(0, dp(6), 0, dp(6))
-                        }
-                        row.addView(TextView(ctx).apply {
-                            text = peer.name.ifBlank { peer.address }
-                            textSize = 13f
-                            setTextColor(pal.onSurface)
-                        }, LinearLayout.LayoutParams(0, -2, 1f))
-                        row.addView(
-                            M3Ui.textActionButton(ctx, pal, Lang.t(ctx, "断开", "中斷", "Disconnect")) {
-                                SonyControlBridge.disconnectMultipointDevice(peer.address)
-                            }
-                        )
-                        multipointPeersBox?.addView(row)
-                    }
+                    rebuildMultipointPeers(act, mp.connectedDevices.map { it.address to it.name })
                 }
             }
 
@@ -912,31 +1579,36 @@ class OverviewFragment : Fragment() {
             slotViews[OverviewLayoutPrefs.CARD_TOUCH_GESTURE]?.visibility =
                 if (hasGesture && OverviewLayoutPrefs.CARD_TOUCH_GESTURE !in hidden) View.VISIBLE else View.GONE
             if (hasGesture) {
+                gestureSubTv?.text = "${keys.size + qa.size} " + Lang.t(ctx, "项可配置", "項可設定", "items")
                 val gSig = keys.joinToString("|") { "${it.key.name}:${it.currentPreset.name}" } +
                     "#" + qa.joinToString("|") { "${it.action.name}:${it.currentFunctionCode}" }
                 if (gSig != lastGestureSig) {
                     lastGestureSig = gSig
-                    gestureBox?.removeAllViews()
+                    val gBox = gestureBox
+                    gBox?.removeAllViews()
+                    var rowIndex = 0
                     keys.forEach { k ->
+                        if (rowIndex > 0) gBox?.addView(md3eDivider(ctx, pal, topDp = 2, bottomDp = 2))
+                        rowIndex++
                         val keyTitle = gestureKeyLabel(ctx, k.key)
                         val presetTitle = gesturePresetLabel(ctx, k.currentPreset)
-                        val row = actionSubRow(
-                            requireActivity(),
-                            "$keyTitle · $presetTitle",
-                        ) {
+                        val (row, valTv) = actionSubRow(ctx, keyTitle) {
                             val opts = k.availablePresets
                             showChoiceDialog(
                                 keyTitle,
                                 opts.map { gesturePresetLabel(ctx, it) }.toTypedArray(),
                             ) { SonyControlBridge.setGesturePreset(k.key.code.toInt(), opts[it].code.toInt()) }
                         }
-                        gestureBox?.addView(row)
+                        valTv.text = presetTitle
+                        gBox?.addView(row, lpFull())
                     }
                     qa.forEachIndexed { idx, a ->
+                        if (rowIndex > 0) gBox?.addView(md3eDivider(ctx, pal, topDp = 2, bottomDp = 2))
+                        rowIndex++
                         val curCode = a.currentFunctionCode ?: a.defaultFunctionCode
-                        val row = actionSubRow(
-                            requireActivity(),
-                            "${Lang.t(ctx, "快捷访问", "快速存取", "Quick Access")} (${a.action.name}) · ${quickAccessLabel(ctx, curCode)}",
+                        val (row, valTv) = actionSubRow(
+                            ctx,
+                            "${Lang.t(ctx, "快捷访问", "快速存取", "Quick Access")} (${a.action.name})",
                         ) {
                             val codes = QuickAccessServiceCatalog.candidates(
                                 a.availableFunctionCodes,
@@ -950,7 +1622,8 @@ class OverviewFragment : Fragment() {
                                 ) { SonyControlBridge.setQuickAccessFunction(idx, codes[it]) }
                             }
                         }
-                        gestureBox?.addView(row)
+                        valTv.text = quickAccessLabel(ctx, curCode)
+                        gBox?.addView(row, lpFull())
                     }
                 }
             }
@@ -962,89 +1635,427 @@ class OverviewFragment : Fragment() {
             val showExtra = connected && capsKnown && (hasPowerOff || hasSl || hasPb)
             slotViews[OverviewLayoutPrefs.CARD_EXTRA_FEATURES]?.visibility =
                 if (showExtra && OverviewLayoutPrefs.CARD_EXTRA_FEATURES !in hidden) View.VISIBLE else View.GONE
-            powerOffRow?.visibility = if (hasPowerOff) View.VISIBLE else View.GONE
+
             safeListenRow?.visibility = if (hasSl) View.VISIBLE else View.GONE
-            safeListenTv?.text = s.safeListeningState.levelDb?.let { "$it dB" }
+            safeListenChipTv?.text = s.safeListeningState.levelDb?.let { "$it dB" }
                 ?: safeListeningStatusLabel(ctx, s.safeListeningState.status)
+
             playbackRow?.visibility = if (hasPb) View.VISIBLE else View.GONE
-            playbackTrackTv?.text = s.playbackState.track?.takeIf { it.isNotBlank() } ?: Lang.t(ctx, "媒体控制", "媒體控制", "Media control")
+            playbackTrackTv?.text = s.playbackState.track?.takeIf { it.isNotBlank() }
+                ?: Lang.t(ctx, "媒体控制", "媒體控制", "Media control")
+            val artist = s.playbackState.artist?.takeIf { it.isNotBlank() }
+            playbackArtistTv?.text = artist.orEmpty()
+            playbackArtistTv?.visibility = if (artist != null) View.VISIBLE else View.GONE
+            val playIcon = if (s.playbackStatus == PlaybackStatus.PLAYING) {
+                R.drawable.ic_pause
+            } else {
+                R.drawable.ic_play_arrow
+            }
+            playbackPlayBtn?.setIconResource(playIcon)
+
+            powerOffRow?.visibility = if (hasPowerOff) View.VISIBLE else View.GONE
             syncSafeListeningPoll(s)
         } finally {
             syncing = false
         }
     }
 
-    private fun kvRow(act: Context, label: String): Pair<LinearLayout, TextView> {
-        val row = LinearLayout(act).apply {
+    private fun renderHero(ctx: Context, s: SonyHeadphoneUiState, connected: Boolean) {
+        val dev = s.connectedDevice
+        val monitorOn = HeadsetDetectService.RUNNING || KeepAlive.enabled(ctx)
+        val verSuffix = if (appVersionText.isNotEmpty()) " · $appVersionText" else ""
+
+        val cardBg: Int
+        val fg: Int
+        val fallbackIcon: Int
+        val headline: String
+        val subtitle: String
+
+        when {
+            connected && dev != null -> {
+                cardBg = pal.primary
+                fg = pal.onPrimary
+                fallbackIcon = R.drawable.ic_headphones
+                headline = dev.name.ifBlank { s.deviceInfo.modelName ?: "Sony Headphones" }
+                subtitle = BatteryStore.formatSummary(ctx, dev.address)
+            }
+            monitorOn -> {
+                cardBg = pal.secondaryContainer
+                fg = pal.onSecondaryContainer
+                fallbackIcon = R.drawable.ic_headphones
+                headline = Lang.t(ctx, "耳机未连接", "耳機未連線", "Disconnected")
+                val svcText = if (HeadsetDetectService.RUNNING) {
+                    Lang.t(ctx, "监听运行中", "監聽執行中", "Monitor running")
+                } else {
+                    Lang.t(ctx, "等待 Sony 耳机连接…", "等待 Sony 耳機連線…", "Waiting for Sony headphones…")
+                }
+                subtitle = "$svcText$verSuffix"
+            }
+            else -> {
+                cardBg = pal.errorContainer
+                fg = pal.onErrorContainer
+                fallbackIcon = R.drawable.ic_block
+                headline = Lang.t(ctx, "监听未运行", "監聽未執行", "Monitor not running")
+                subtitle = "${Lang.t(ctx, "后台监听已关闭", "背景監聽已關閉", "Background monitor off")}$verSuffix"
+            }
+        }
+
+        statusPanelView?.let { panel ->
+            panel.frostedBaseColor = cardBg
+            panel.frostedMinAlpha = if (connected) 145 else 0
+            panel.refreshFrostedLook(pal)
+        }
+        heroIconChip?.background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor((fg and 0x00FFFFFF) or 0x26000000)
+        }
+        heroTitle?.text = headline
+        heroTitle?.setTextColor(fg)
+        heroSub?.text = subtitle
+        heroSub?.setTextColor((fg and 0x00FFFFFF) or 0xCC000000.toInt())
+
+        // Artwork when connected and available, otherwise vector icon tinted with fg
+        val iconVer = IconStore.version(ctx)
+        val iconKey = if (connected) "conn:$iconVer:$fg" else "disc:$fallbackIcon:$fg"
+        if (iconKey != lastHeroIconKey || iconVer != lastIconVer) {
+            lastHeroIconKey = iconKey
+            lastIconVer = iconVer
+            val bmp = if (connected) {
+                IconStore.effectiveFile(ctx)?.let { f ->
+                    runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+                }
+            } else null
+            heroIcon?.let { iv ->
+                if (bmp != null) {
+                    iv.layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+                    iv.scaleType = ImageView.ScaleType.CENTER_CROP
+                    iv.imageTintList = null
+                    iv.setImageBitmap(bmp)
+                } else {
+                    iv.layoutParams = FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER)
+                    iv.scaleType = ImageView.ScaleType.FIT_CENTER
+                    iv.setImageResource(fallbackIcon)
+                    iv.imageTintList = ColorStateList.valueOf(fg)
+                }
+            }
+        }
+
+        heroBadge?.let { b ->
+            if (connected) {
+                val codec = s.soundQualityState.codec?.name?.takeIf { it != "OTHER" && it != "UNSETTLED" }
+                val dseeTag = if (s.soundQualityState.dseeActive) " · DSEE" else ""
+                val text = when {
+                    codec != null -> codec + dseeTag
+                    s.soundQualityState.dseeActive -> "DSEE"
+                    else -> null
+                }
+                if (text != null) {
+                    b.text = text
+                    b.setTextColor(cardBg)
+                    (b.background as? GradientDrawable)?.setColor(fg)
+                    b.visibility = View.VISIBLE
+                } else {
+                    b.visibility = View.GONE
+                }
+            } else {
+                b.visibility = View.GONE
+            }
+        }
+
+        heroPulseAnim?.let { anim ->
+            if (connected && isResumedVisible && Motion.animationsEnabled(ctx)) {
+                if (!anim.isStarted) anim.start()
+                else if (anim.isPaused) anim.resume()
+            } else {
+                if (anim.isRunning) anim.pause()
+                heroIconChip?.scaleX = 1f
+                heroIconChip?.scaleY = 1f
+            }
+        }
+    }
+
+    private fun rebuildMultipointPeers(act: FragmentActivity, peers: List<Pair<String, String>>) {
+        val box = multipointPeersBox ?: return
+        box.removeAllViews()
+        if (peers.isEmpty()) {
+            box.addView(
+                TextView(act).apply {
+                    text = Lang.t(act, "暂无已连接设备", "暫無已連線裝置", "No connected devices")
+                    textSize = 13f
+                    setTextColor(pal.onVariant)
+                    setPadding(dp(2), dp(8), 0, dp(6))
+                },
+                lpFull(),
+            )
+            return
+        }
+        peers.forEachIndexed { index, (address, name) ->
+            if (index > 0) box.addView(md3eDivider(act, pal, topDp = 2, bottomDp = 2))
+            val row = LinearLayout(act).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(56)
+                setPadding(dp(2), dp(6), dp(2), dp(6))
+            }
+            val (chipBg, chipFg) = M3Ui.iconChipColors(pal, R.drawable.ic_devices)
+            val iconChip = FrameLayout(act).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(chipBg)
+                }
+                addView(
+                    ImageView(act).apply {
+                        setImageResource(R.drawable.ic_devices)
+                        imageTintList = ColorStateList.valueOf(chipFg)
+                    },
+                    FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER),
+                )
+            }
+            row.addView(
+                iconChip,
+                LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(12) },
+            )
+            val textCol = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+            textCol.addView(
+                TextView(act).apply {
+                    text = name.ifBlank { address }
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(pal.onSurface)
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                lpFull(),
+            )
+            textCol.addView(
+                TextView(act).apply {
+                    text = address
+                    textSize = 12f
+                    setTextColor(pal.onVariant)
+                    isSingleLine = true
+                    ellipsize = TextUtils.TruncateAt.END
+                },
+                lpFull(),
+            )
+            row.addView(textCol, LinearLayout.LayoutParams(0, -2, 1f))
+
+            val discBtn = M3Ui.tonalButton(
+                act,
+                pal,
+                Lang.t(act, "断开", "中斷", "Disconnect"),
+            ) {
+                SonyControlBridge.disconnectMultipointDevice(address)
+            }.apply {
+                textSize = 12f
+                setPadding(dp(14), 0, dp(14), 0)
+                minimumWidth = 0
+                insetTop = dp(4)
+                insetBottom = dp(4)
+            }
+            row.addView(
+                discBtn,
+                LinearLayout.LayoutParams(-2, dp(40)).apply { marginStart = dp(8) },
+            )
+            box.addView(row, lpFull())
+        }
+    }
+
+    private fun md3eDivider(ctx: Context, pal: ThemeUtil.Palette, topDp: Int = 0, bottomDp: Int = 0): View {
+        return View(ctx).apply {
+            setBackgroundColor(M3Blur.dividerColor(pal, 0.75f))
+            layoutParams = LinearLayout.LayoutParams(-1, M3Ui.hairline(ctx)).apply {
+                topMargin = dp(topDp)
+                bottomMargin = dp(bottomDp)
+            }
+        }
+    }
+
+    private fun md3eCardHeader(
+        ctx: Context,
+        pal: ThemeUtil.Palette,
+        iconRes: Int,
+        titleText: String,
+        subText: String?,
+        trailing: View? = null,
+    ): Pair<LinearLayout, TextView> {
+        val header = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(48)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
         }
-        row.addView(TextView(act).apply {
-            text = label
-            textSize = 14f
+        val (chipBg, chipFg) = M3Ui.iconChipColors(pal, iconRes)
+        val iconChip = FrameLayout(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(chipBg)
+            }
+            addView(
+                ImageView(ctx).apply {
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(chipFg)
+                },
+                FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER),
+            )
+        }
+        header.addView(
+            iconChip,
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) },
+        )
+        val titleCol = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(
+            TextView(ctx).apply {
+                text = titleText
+                textSize = 16f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.onSurface)
+            },
+            LinearLayout.LayoutParams(-2, -2),
+        )
+        val sub = TextView(ctx).apply {
+            text = subText.orEmpty()
+            textSize = 12f
             setTextColor(pal.onVariant)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        val value = TextView(act).apply {
-            textSize = 14f
+            setPadding(0, dp(2), 0, 0)
+            visibility = if (subText.isNullOrEmpty()) View.GONE else View.VISIBLE
+        }
+        titleCol.addView(sub, lpFull())
+        header.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
+        if (trailing != null) {
+            header.addView(trailing, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(12) })
+        }
+        return header to sub
+    }
+
+    private fun md3eChevron(ctx: Context, pal: ThemeUtil.Palette): TextView = TextView(ctx).apply {
+        text = "›"
+        textSize = 20f
+        setTextColor(pal.onVariant)
+        setPadding(dp(8), 0, 0, dp(2))
+        includeFontPadding = false
+    }
+
+    private fun md3eListRow(
+        ctx: Context,
+        iconRes: Int,
+        title: String,
+        sub: String?,
+        trailing: View? = null,
+        onClick: (() -> Unit)? = null,
+    ): Triple<LinearLayout, TextView, TextView?> {
+        val hasSub = !sub.isNullOrEmpty()
+        val padV = dp(if (hasSub) 8 else 4)
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), padV, dp(16), padV)
+            minimumHeight = dp(if (hasSub) 72 else 56)
+            if (onClick != null) {
+                background = M3Ui.roundedPressRipple(ctx, pal, 16, 16)
+                setOnClickListener { onClick() }
+            }
+        }
+        val (chipBg, chipFg) = M3Ui.iconChipColors(pal, iconRes)
+        val chip = FrameLayout(ctx).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(chipBg)
+            }
+            addView(
+                ImageView(ctx).apply {
+                    setImageResource(iconRes)
+                    imageTintList = ColorStateList.valueOf(chipFg)
+                },
+                FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER),
+            )
+        }
+        row.addView(chip, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(16) })
+
+        val labels = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val titleTv = TextView(ctx).apply {
+            text = title
+            textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(pal.onSurface)
-            gravity = Gravity.END
         }
-        row.addView(value)
-        return row to value
+        labels.addView(titleTv, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(2) })
+        val subTv = if (hasSub) {
+            TextView(ctx).apply {
+                text = sub
+                textSize = 14f
+                setTextColor(pal.onVariant)
+            }.also { labels.addView(it, LinearLayout.LayoutParams(-2, -2)) }
+        } else null
+        row.addView(labels, LinearLayout.LayoutParams(0, -2, 1f))
+        if (trailing != null) {
+            row.addView(trailing, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(16) })
+        }
+        return Triple(row, titleTv, subTv)
     }
 
     private fun switchRowInline(
-        act: Context,
+        ctx: Context,
         title: String,
         onToggle: (Boolean) -> Unit,
     ): Pair<LinearLayout, MaterialSwitch> {
-        val (r, sw, _) = switchRowWithTitle(act, title, onToggle)
-        return r to sw
-    }
-
-    private fun switchRowWithTitle(
-        act: Context,
-        title: String,
-        onToggle: (Boolean) -> Unit,
-    ): Triple<LinearLayout, MaterialSwitch, TextView> {
-        val row = LinearLayout(act).apply {
+        val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(50)
-            setPadding(0, dp(2), 0, dp(2))
+            minimumHeight = dp(52)
+            setPadding(dp(6), dp(4), dp(2), dp(4))
+            background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
         }
-        val tv = TextView(act).apply {
-            text = title
-            textSize = 14f
-            setTextColor(pal.onSurface)
-        }
-        row.addView(tv, LinearLayout.LayoutParams(0, -2, 1f))
-        val sw = MaterialSwitch(act).apply {
+        row.addView(
+            TextView(ctx).apply {
+                text = title
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(pal.onSurface)
+            },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        val sw = MaterialSwitch(ctx).apply {
+            contentDescription = title
             M3Ui.standardSwitch(this, pal)
             setOnCheckedChangeListener { _, checked ->
                 if (!syncing) onToggle(checked)
             }
         }
         row.setOnClickListener { if (sw.isEnabled) sw.toggle() }
-        row.addView(sw)
-        return Triple(row, sw, tv)
+        row.addView(sw, LinearLayout.LayoutParams(-2, -2))
+        return row to sw
     }
 
-    private fun actionSubRow(act: Context, label: String, onClick: () -> Unit): LinearLayout {
-        return LinearLayout(act).apply {
+    private fun actionSubRow(
+        ctx: Context,
+        label: String,
+        onClick: () -> Unit,
+    ): Pair<LinearLayout, TextView> {
+        val valTv = TextView(ctx).apply {
+            textSize = 13f
+            setTextColor(pal.primary)
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(160)
+        }
+        val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(44)
+            minimumHeight = dp(48)
+            setPadding(dp(6), dp(6), dp(4), dp(6))
+            background = M3Ui.roundedPressRipple(ctx, pal, 12, 12)
             setOnClickListener { onClick() }
-            addView(TextView(act).apply {
-                text = label
-                textSize = 13f
-                setTextColor(pal.primary)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(
+                TextView(ctx).apply {
+                    text = label
+                    textSize = 14f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(pal.onSurface)
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            addView(valTv, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            addView(md3eChevron(ctx, pal))
         }
+        return row to valTv
     }
 
     private fun showChoiceDialog(title: String, items: Array<String>, onPick: (Int) -> Unit) {
@@ -1064,7 +2075,10 @@ class OverviewFragment : Fragment() {
         onCancel: () -> Unit,
         onDismiss: () -> Unit = {},
     ) {
-        val act = activity ?: return
+        val act = activity ?: run {
+            onDismiss()
+            return
+        }
         var decided = false
         val dlg = M3Blur.showAlertDialog(
             MaterialAlertDialogBuilder(act)
@@ -1090,7 +2104,7 @@ class OverviewFragment : Fragment() {
         SmartTalkingDetectionSensitivity.AUTO -> Lang.t(ctx, "自动", "自動", "Auto")
         SmartTalkingDetectionSensitivity.HIGH -> Lang.t(ctx, "高灵敏度", "高靈敏度", "High")
         SmartTalkingDetectionSensitivity.LOW -> Lang.t(ctx, "低灵敏度", "低靈敏度", "Low")
-        SmartTalkingDetectionSensitivity.OUT_OF_RANGE -> "--"
+        SmartTalkingDetectionSensitivity.OUT_OF_RANGE -> "—"
     }
 
     private fun stcOutTimeLabel(ctx: Context, t: SmartTalkingModeOutTime): String = when (t) {
@@ -1098,7 +2112,7 @@ class OverviewFragment : Fragment() {
         SmartTalkingModeOutTime.MID -> Lang.t(ctx, "中（约 15 秒）", "中（約 15 秒）", "Standard (~15s)")
         SmartTalkingModeOutTime.SLOW -> Lang.t(ctx, "长（约 30 秒）", "長（約 30 秒）", "Long (~30s)")
         SmartTalkingModeOutTime.NONE -> Lang.t(ctx, "不自动关闭", "不自動關閉", "Do not close automatically")
-        SmartTalkingModeOutTime.OUT_OF_RANGE -> "--"
+        SmartTalkingModeOutTime.OUT_OF_RANGE -> "—"
     }
 
     private fun adaptiveSensitivityLabel(ctx: Context, s: NoiseAdaptiveSensitivity): String = when (s) {
@@ -1163,20 +2177,13 @@ class OverviewFragment : Fragment() {
         SafeListeningStatus.IN_CALL -> Lang.t(ctx, "通话中", "通話中", "In call")
         SafeListeningStatus.DETACHED -> Lang.t(ctx, "未佩戴", "未配戴", "Not worn")
         SafeListeningStatus.ROOT_REQUIRED -> Lang.t(ctx, "需要权限", "需要權限", "Unavailable")
-        SafeListeningStatus.UNKNOWN -> "--"
+        SafeListeningStatus.UNKNOWN -> "—"
     }
 
-    private fun findRowSecondText(row: View): TextView? {
-        if (row !is ViewGroup) return null
-        val tvs = ArrayList<TextView>()
-        fun walk(v: View) {
-            if (v is TextView) tvs.add(v)
-            else if (v is ViewGroup) {
-                for (i in 0 until v.childCount) walk(v.getChildAt(i))
-            }
-        }
-        walk(row)
-        return tvs.getOrNull(1)
+    private fun lpFull(): LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2)
+
+    private fun spacer(hPx: Int): View = View(requireContext()).apply {
+        layoutParams = LinearLayout.LayoutParams(1, hPx)
     }
 
     private fun dp(v: Int): Int = Math.round(requireContext().resources.displayMetrics.density * v)
