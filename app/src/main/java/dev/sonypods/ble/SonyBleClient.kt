@@ -247,6 +247,7 @@ class SonyBleClient(
         var connectedObserved: Boolean = false,
         var automaticMtuSettled: Boolean = false,
         var closeRequested: Boolean = false,
+        var deferredCloseRunnable: Runnable? = null,
     )
 
     /**
@@ -256,8 +257,8 @@ class SonyBleClient(
      * ACL, then invokes a callback retained in each CLCB. Unregistering a client before that event
      * leaves the vendor stack able to jump through stale callback state in
      * `bta_gattc_cfg_mtu_cmpl`. Track the event per [BluetoothGatt]: `disconnect()` remains
-     * immediate, while `close()` is driven only by that client's `onMtuChanged` callback. A client
-     * that never reached CONNECTED can instead be released by its terminal DISCONNECTED event.
+     * immediate, while `close()` is driven by that client's `onMtuChanged` callback, its terminal
+     * DISCONNECTED event, or a bounded deferred-close fallback so AOSP stacks never leak clients.
      */
     private val gattLifecycleLock = Any()
     private val gattLifecycles = IdentityHashMap<BluetoothGatt, GattLifecycle>()
@@ -510,7 +511,7 @@ class SonyBleClient(
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             // Settle lifecycle state before checking staleness: this event is also what safely
-            // releases a client that was disconnected while Xiaomi's automatic MTU was in flight.
+            // releases a client that was disconnected while an MTU exchange was in flight.
             if (markAutomaticMtuSettled(gatt)) return
             if (this@SonyBleClient.gatt !== gatt) {
                 log("Ignoring stale GATT MTU callback")
@@ -522,9 +523,8 @@ class SonyBleClient(
                 log("MTU request failed: requestedResult=$mtu status=$status; retaining mtu=$negotiatedMtu")
             }
             log("MTU changed: mtu=$mtu status=$status")
-            if (handshakeStep == HandshakeStep.AwaitAutomaticMtu) {
-                // The Xiaomi stack has completed its automatic Android MTU exchange. Continue with
-                // the accessory-side readiness probe; no second requestMtu call is necessary.
+            if (handshakeStep == HandshakeStep.RequestMtu) {
+                cancelHandshakeTimeout()
                 enableDetermineMtuNotifications(gatt)
             }
         }
@@ -539,6 +539,19 @@ class SonyBleClient(
             handleCharacteristicRead(gatt, characteristic.uuid, value, status)
         }
 
+        @Suppress("DEPRECATION")
+        @Deprecated("API 32 fallback")
+        override fun onCharacteristicRead(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+            status: Int,
+        ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            if (this@SonyBleClient.gatt === gatt) {
+                handleCharacteristicRead(gatt, characteristic.uuid, characteristic.value ?: ByteArray(0), status)
+            }
+        }
+
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
@@ -546,6 +559,18 @@ class SonyBleClient(
         ) {
             if (this@SonyBleClient.gatt !== gatt) return
             handleCharacteristicChanged(gatt, characteristic, value)
+        }
+
+        @Suppress("DEPRECATION")
+        @Deprecated("API 32 fallback")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic,
+        ) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return
+            if (this@SonyBleClient.gatt === gatt) {
+                handleCharacteristicChanged(gatt, characteristic, characteristic.value ?: ByteArray(0))
+            }
         }
 
         override fun onCharacteristicWrite(
@@ -1223,28 +1248,55 @@ class SonyBleClient(
         return true
     }
 
-    /** Drops the link now, but unregisters the client only at a safe lifecycle event. */
+    /** Drops the link now, and unregisters the client safely without leaking on AOSP stacks. */
     @SuppressLint("MissingPermission")
     private fun requestGattClose(target: BluetoothGatt, disconnectedObserved: Boolean = false) {
-        val closeNow = synchronized(gattLifecycleLock) {
+        var closeNow = false
+        var closeReason = "deferred close"
+        var toPost: Runnable? = null
+        synchronized(gattLifecycleLock) {
             val lifecycle = gattLifecycles.getOrPut(target, ::GattLifecycle)
             lifecycle.closeRequested = true
-            lifecycle.automaticMtuSettled || (disconnectedObserved && !lifecycle.connectedObserved)
+            closeNow = disconnectedObserved || lifecycle.automaticMtuSettled || !lifecycle.connectedObserved
+            if (closeNow) {
+                closeReason = when {
+                    disconnectedObserved -> "disconnected observed"
+                    lifecycle.automaticMtuSettled -> "automatic MTU already settled"
+                    else -> "never connected"
+                }
+            } else if (lifecycle.deferredCloseRunnable == null) {
+                val runnable = Runnable {
+                    closeGattNow(target, "deferred close timeout")
+                }
+                lifecycle.deferredCloseRunnable = runnable
+                toPost = runnable
+            }
         }
         if (!disconnectedObserved) runCatching { target.disconnect() }
         if (closeNow) {
-            closeGattNow(
-                target,
-                if (disconnectedObserved) "disconnected before connect" else "automatic MTU already settled",
-            )
+            closeGattNow(target, closeReason)
         } else {
-            log("GATT disconnected; close deferred until automatic MTU settles")
+            toPost?.let { runnable ->
+                val stillTracked = synchronized(gattLifecycleLock) {
+                    gattLifecycles[target]?.deferredCloseRunnable === runnable
+                }
+                if (stillTracked) {
+                    log("GATT disconnected; close deferred (max ${GATT_DEFERRED_CLOSE_TIMEOUT_MS}ms)")
+                    timeoutHandler.postDelayed(runnable, GATT_DEFERRED_CLOSE_TIMEOUT_MS)
+                }
+            }
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun closeGattNow(target: BluetoothGatt, reason: String) {
-        val tracked = synchronized(gattLifecycleLock) { gattLifecycles.remove(target) != null }
-        if (!tracked) return
+        val deferred = synchronized(gattLifecycleLock) {
+            val lifecycle = gattLifecycles.remove(target) ?: return
+            val runnable = lifecycle.deferredCloseRunnable
+            lifecycle.deferredCloseRunnable = null
+            runnable
+        }
+        deferred?.let(timeoutHandler::removeCallbacks)
         log("Closing GATT client ($reason)")
         runCatching { target.close() }
     }
@@ -1277,18 +1329,20 @@ class SonyBleClient(
         // and, failing those, by matching the bonded devices' names against the requested one — two
         // bonded units of the same model make that last step pick the wrong headset.
         //
-        // A missing record is a hard failure, not a reason to try GATT. Sound Connect's SPP branch
-        // asks `C5731a.m26000d` for the record at exactly this point and, on a miss, logs
-        // "illegal state. initiator not found", reports
-        // BT_MDR_CLIENT_CONNECT_DEVICE_WITH_SPP_SPPSESSION_STARTER_START_RETURNS_NULL and returns
-        // `m(false, true)` — a real error, distinct from the vetoed-GATT case, and never routed into
-        // the socket-exception fallback that lives in the catch below.
-        if (tableSet == null) {
-            log("illegal state. initiator not found: ${selectedRemote.address} advertises no Sony Tandem record")
-            listener.onBluetoothUnavailable(
-                "${selectedRemote.address} advertises no Sony Tandem SPP record"
+        // A stale or empty Android SDP cache must not hard-abort Classic SPP setup on AOSP:
+        // warm SDP asynchronously and probe TABLE_SET_2 before TABLE_SET_1 so both V2 and V1
+        // headsets can still bind their RFCOMM service record.
+        val candidateTableSets = if (tableSet != null) {
+            listOf(tableSet)
+        } else {
+            log(
+                "SDP cache missing Sony Tandem UUID for ${selectedRemote.address}; " +
+                    "refreshing SDP and trying TABLE_SET_2 -> TABLE_SET_1"
             )
-            return
+            runCatching { selectedRemote.fetchUuidsWithSdp() }
+                .onSuccess { log("fetchUuidsWithSdp (fallback) is : $it") }
+                .onFailure { log("fetchUuidsWithSdp (fallback) failed: ${it.message}") }
+            listOf(SonySppTableSet.TABLE_SET_2, SonySppTableSet.TABLE_SET_1)
         }
         connectedDevice = selected.copy(
             name = safeDeviceName(selectedRemote) ?: selected.name.removePrefix("LE_"),
@@ -1300,11 +1354,13 @@ class SonyBleClient(
         disconnect()
         connectedDevice = connectedDevice?.copy(address = selectedRemote.address)
         val generation = sppConnectGeneration.get()
-        val boundUuid = tableSet.normalUuid
         val connectThread = Thread {
             try {
-                val socket = openSppSocket(selectedRemote, tableSet, boundUuid, generation)
-                    ?: return@Thread
+                val (socket, matchedTableSet) = openSppSocket(
+                    selectedRemote,
+                    candidateTableSets,
+                    generation,
+                ) ?: return@Thread
                 // Publish the connected device BEFORE the read loop starts: the headphone
                 // pushes its first frame immediately, and onMessage() requires
                 // connectedDevice/connectedProfile to be present (ensureConnectedProfile
@@ -1346,7 +1402,7 @@ class SonyBleClient(
                         mtu = SPP_WRITABLE_VALUE_LENGTH,
                         transport = "SPP",
                         channels = setOf(TandemChannel.SPP_MDR),
-                        sppUuid = boundUuid,
+                        sppUuid = matchedTableSet.normalUuid,
                     )
                 )
                 // Sound Connect refreshes the SDP cache once a non-GATT connection has come up
@@ -1413,25 +1469,24 @@ class SonyBleClient(
     }
 
     /**
-     * Opens the RFCOMM socket, taking Sound Connect's three attempts at it.
+     * Opens the RFCOMM socket, taking Sound Connect's three attempts across [candidateTableSets].
      *
      * Returns null when this attempt has been superseded (a newer connect, or a teardown), and
      * throws the last [IOException] when all attempts are spent — that exception is what the caller
      * turns into SC's socket-exception path.
      *
-     * [boundUuid] is always the record's normal spelling. The reversed spelling exists only because
-     * some Android SDP parsers hand it back; the headset does not serve a record on it, so binding
-     * whichever spelling happened to be in the cache — which is what this used to do — opens the
-     * socket on nothing at all. SC's socket factories return the normal UUID unconditionally
+     * Each candidate is always bound with its normal spelling. The reversed spelling exists only
+     * because some Android SDP parsers hand it back; the headset does not serve a record on it, so
+     * binding whichever spelling happened to be in the cache opens the socket on nothing at all.
+     * SC's socket factories return the normal UUID unconditionally
      * (`le0.C22923c/C22924d.mo73201b()`).
      */
     @SuppressLint("MissingPermission")
     private fun openSppSocket(
         remote: BluetoothDevice,
-        tableSet: SonySppTableSet,
-        boundUuid: UUID,
+        candidateTableSets: List<SonySppTableSet>,
         generation: Long,
-    ): BluetoothSocket? {
+    ): Pair<BluetoothSocket, SonySppTableSet>? {
         var lastError: IOException? = null
         for (attempt in 1..SC_CONNECT_ATTEMPTS) {
             if (attempt > 1) {
@@ -1439,41 +1494,51 @@ class SonyBleClient(
                 // Sleeping is safe on this thread; interrupting it is not, which is why closeSpp
                 // aborts a pending connect by closing the socket instead.
                 Thread.sleep(SC_RETRY_DELAY_MS)
-                if (sppConnectGeneration.get() != generation) return null
+                if (sppConnectThread !== Thread.currentThread() || sppConnectGeneration.get() != generation) {
+                    return null
+                }
             }
             adapter?.cancelDiscovery()
-            log(
-                "Connecting SPP to ${remote.address} record=$tableSet uuid=$boundUuid " +
-                    "name=${safeDeviceName(remote).orEmpty()} attempt=$attempt/$SC_CONNECT_ATTEMPTS"
-            )
-            val socket = try {
-                remote.createRfcommSocketToServiceRecord(boundUuid)
-            } catch (e: IOException) {
-                lastError = e
-                log("SPP create socket failed uuid=$boundUuid error=${e.message}")
-                continue
-            }
-            if (sppConnectThread !== Thread.currentThread() || sppConnectGeneration.get() != generation) {
-                runCatching { socket.close() }
-                return null
-            }
-            pendingSppSocket = socket
-            try {
-                socket.connect()
-            } catch (e: IOException) {
+            for (candidate in candidateTableSets) {
+                if (sppConnectThread !== Thread.currentThread() || sppConnectGeneration.get() != generation) {
+                    return null
+                }
+                val boundUuid = candidate.normalUuid
+                log(
+                    "Connecting SPP to ${remote.address} record=$candidate uuid=$boundUuid " +
+                        "name=${safeDeviceName(remote).orEmpty()} attempt=$attempt/$SC_CONNECT_ATTEMPTS"
+                )
+                val socket = try {
+                    remote.createRfcommSocketToServiceRecord(boundUuid)
+                } catch (e: IOException) {
+                    lastError = e
+                    log("SPP create socket failed uuid=$boundUuid error=${e.message}")
+                    continue
+                }
+                if (sppConnectThread !== Thread.currentThread() || sppConnectGeneration.get() != generation) {
+                    runCatching { socket.close() }
+                    return null
+                }
+                pendingSppSocket = socket
+                try {
+                    socket.connect()
+                } catch (e: IOException) {
+                    pendingSppSocket = null
+                    runCatching { socket.close() }
+                    if (sppConnectThread !== Thread.currentThread() || sppConnectGeneration.get() != generation) {
+                        return null
+                    }
+                    lastError = e
+                    log("SPP connect failed uuid=$boundUuid error=${e.message}")
+                    continue
+                }
                 pendingSppSocket = null
-                runCatching { socket.close() }
-                if (sppConnectGeneration.get() != generation) return null
-                lastError = e
-                log("SPP connect failed uuid=$boundUuid error=${e.message}")
-                continue
+                if (sppConnectThread !== Thread.currentThread() || sppConnectGeneration.get() != generation) {
+                    runCatching { socket.close() }
+                    return null
+                }
+                return socket to candidate
             }
-            pendingSppSocket = null
-            if (sppConnectGeneration.get() != generation) {
-                runCatching { socket.close() }
-                return null
-            }
-            return socket
         }
         throw lastError ?: IOException("SPP connect to ${remote.address} failed")
     }
@@ -1520,18 +1585,35 @@ class SonyBleClient(
         }
     }
 
+    @SuppressLint("MissingPermission")
     private fun beginTandemHandshake(gatt: BluetoothGatt) {
         cancelAllTimeouts()
         writableValueLength = null
-        // Xiaomi opens every GATT client with automatic MTU enabled. The callback can arrive before
-        // or after service discovery, so join the two events instead of issuing a duplicate MTU
-        // request or guessing completion with a delay.
+        // On stacks that run automatic MTU negotiation before discovery completes, skip sending a
+        // duplicate requestMtu. Otherwise request SONY_PREFERRED_MTU explicitly and bound the wait
+        // so AOSP stacks that drop or delay onMtuChanged cannot wedge the handshake.
         if (hasAutomaticMtuSettled(gatt)) {
-            log("Handshake: automatic MTU already settled")
+            log("Handshake: automatic MTU already settled; skipping requestMtu")
             enableDetermineMtuNotifications(gatt)
-        } else {
-            handshakeStep = HandshakeStep.AwaitAutomaticMtu
-            log("Handshake: waiting for automatic MTU settlement")
+            return
+        }
+        handshakeStep = HandshakeStep.RequestMtu
+        log("Handshake: requesting MTU=$SONY_PREFERRED_MTU")
+        val req = runCatching { gatt.requestMtu(SONY_PREFERRED_MTU) }
+            .onFailure { log("requestMtu threw: ${it.message}") }
+            .getOrDefault(false)
+        if (!req) {
+            log("Handshake: requestMtu returned false; continuing with DETERMINE_MTU probe")
+            enableDetermineMtuNotifications(gatt)
+            return
+        }
+        scheduleHandshakeFallback(
+            gatt,
+            HandshakeStep.RequestMtu,
+            MTU_REQUEST_TIMEOUT_MS,
+        ) {
+            log("MTU request timed out after ${MTU_REQUEST_TIMEOUT_MS}ms; continuing with DETERMINE_MTU probe")
+            enableDetermineMtuNotifications(gatt)
         }
     }
 
@@ -2405,7 +2487,7 @@ class SonyBleClient(
 
     private enum class HandshakeStep {
         Idle,
-        AwaitAutomaticMtu,
+        RequestMtu,
         EnableDetermineMtu,
         WaitDetermineMtu,
         ReadWritableValueLength,
@@ -2432,6 +2514,9 @@ class SonyBleClient(
         private const val SONY_CHUNK_TANDEM_TRANSMITTING_LINE = 0x03
         private const val SONY_CHUNK_CLASSIC_BLUETOOTH_HASH = 0x05
         private const val SPP_WRITABLE_VALUE_LENGTH = 1024
+        private const val SONY_PREFERRED_MTU = 517
+        private const val MTU_REQUEST_TIMEOUT_MS = 2_000L
+        private const val GATT_DEFERRED_CLOSE_TIMEOUT_MS = 500L
         private const val WRITABLE_VALUE_LENGTH_TIMEOUT_MS = 2_000L
         /** How long the DETERMINE_MTU readiness probe waits for the accessory's 0x01 before reading
          *  WRITABLE_VALUE_LENGTH anyway (SC's requestMtu path reads it with no wait at all). */

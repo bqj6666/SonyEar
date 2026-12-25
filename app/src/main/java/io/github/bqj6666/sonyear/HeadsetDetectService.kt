@@ -20,6 +20,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import dev.sonypods.device.HeadsetRegistry
+import dev.sonypods.device.SonyDeviceService
 
 /**
  * Background monitor service running in the App process.
@@ -34,6 +35,7 @@ class HeadsetDetectService : Service() {
     private var attemptAt = 0L
     private var backoffUntil = 0L
     private var failAddr: String? = null
+    private var lastAudioSeen = HashSet<String>()
 
     private var receiver: HeadsetReceiver? = null
     private var registered = false
@@ -55,6 +57,12 @@ class HeadsetDetectService : Service() {
         }
     }
 
+    private val immediatePollRunnable = Runnable {
+        if (stopping) return@Runnable
+        handler.removeCallbacks(pollTask)
+        handler.post(pollTask)
+    }
+
     private val sleepCheck = Runnable { updateIdle(false) }
 
     override fun onCreate() {
@@ -74,12 +82,20 @@ class HeadsetDetectService : Service() {
         lastStartId = startId
         stopping = false
         RUNNING = true
-        if (intent?.action == ACTION_MANUAL_CONTROL) {
+        if (intent?.action == ACTION_CONNECTION || intent?.action == ACTION_MANUAL_CONTROL) {
             idleTimeout = HeadsetIdleTimeout(SystemClock.elapsedRealtime())
+            if (KeepAlive.enabled(this)) {
+                KeepAlive.wake(this)
+            }
         }
-        handler.removeCallbacks(pollTask)
-        handler.post(pollTask)
+        scheduleImmediatePoll()
         return START_STICKY
+    }
+
+    private fun scheduleImmediatePoll() {
+        handler.removeCallbacks(pollTask)
+        handler.removeCallbacks(immediatePollRunnable)
+        handler.postDelayed(immediatePollRunnable, IMMEDIATE_POLL_DEBOUNCE_MS)
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -181,6 +197,17 @@ class HeadsetDetectService : Service() {
         registered = true
     }
 
+    private fun clearManualDisconnectedIfGone(connectedAddrs: Set<String>) {
+        for (prev in lastAudioSeen) {
+            val stillPresent = connectedAddrs.any { cur ->
+                cur.equals(prev, ignoreCase = true) || SonyDeviceService.sameHeadset(prev, cur)
+            }
+            if (!stillPresent) {
+                SonyEngineManager.clearManualDisconnected(prev)
+            }
+        }
+    }
+
     private fun pollConnected() {
         if (!hasBtPermission()) {
             updateIdle(false)
@@ -195,39 +222,70 @@ class HeadsetDetectService : Service() {
                 Log.d(TAG, "waiting for Bluetooth profile proxies before clearing session")
                 return
             }
+            clearManualDisconnectedIfGone(connectedAddrs)
             val cur = SonyEngineManager.connectedAddress()
+            val endpointDiag = SonyEngineManager.state.value.endpointDiagnostic != null
+            if (cur != null && !endpointDiag &&
+                (SonyEngineManager.isManualSession(cur) || SonyEngineManager.isConnectInFlight())
+            ) {
+                Log.d(TAG, "keeping manual/in-flight session for $cur while no audio profile is present")
+                lastAudioSeen.clear()
+                updateIdle(false)
+                return
+            }
             if (cur != null) {
                 Log.i(TAG, "no Sony audio device present; clearing session for $cur")
+                val curName = SonyEngineManager.connectedName()
                 SonyEngineManager.disconnect()
-                PopupGate.onDisconnected(cur, SonyEngineManager.connectedName())
+                PopupGate.onDisconnected(cur, curName)
             }
+            lastAudioSeen.clear()
             connectInitiated = false
             attemptAddr = null
             updateIdle(false)
             return
         }
 
+        clearManualDisconnectedIfGone(connectedAddrs)
         updateIdle(true)
 
         val currentAddr = SonyEngineManager.connectedAddress()
         if (currentAddr != null) {
-            val stillPresent = isCurrentLinkStillPresent(currentAddr, connectedAddrs)
+            val endpointDiag = SonyEngineManager.state.value.endpointDiagnostic != null
+            if (endpointDiag) {
+                Log.w(TAG, "current Sony link $currentAddr has endpoint diagnostic; disconnecting")
+                val curName = SonyEngineManager.connectedName()
+                SonyEngineManager.disconnect()
+                PopupGate.onDisconnected(currentAddr, curName)
+                connectInitiated = false
+                attemptAddr = null
+                failAddr = currentAddr.trim().uppercase()
+                backoffUntil = now + BACKOFF_MS
+                lastAudioSeen = HashSet(connectedAddrs)
+                return
+            }
+            val stillPresent = isCurrentLinkStillPresent(currentAddr, connectedAddrs) ||
+                SonyEngineManager.isManualSession(currentAddr)
             if (stillPresent) {
                 connectInitiated = false
                 attemptAddr = null
                 failAddr = null
                 backoffUntil = 0L
+                lastAudioSeen = HashSet(connectedAddrs)
                 return
             }
             Log.i(TAG, "current Sony link $currentAddr left snapshot=$connectedAddrs; disconnecting")
+            val curName = SonyEngineManager.connectedName()
             SonyEngineManager.disconnect()
-            PopupGate.onDisconnected(currentAddr, SonyEngineManager.connectedName())
+            PopupGate.onDisconnected(currentAddr, curName)
             connectInitiated = false
             attemptAddr = null
+            lastAudioSeen = HashSet(connectedAddrs)
             return
         }
 
         if (SonyEngineManager.isOfficialHandoverActive()) {
+            lastAudioSeen = HashSet(connectedAddrs)
             return
         }
 
@@ -240,14 +298,38 @@ class HeadsetDetectService : Service() {
         val targetName = runCatching { target.name }.getOrNull()
         SonyDeviceMatcher.remember(this, targetAddr, targetName)
 
+        if (SonyEngineManager.isManualDisconnected(targetAddr)) {
+            lastAudioSeen = HashSet(connectedAddrs)
+            return
+        }
+        val mig = SonyEngineManager.pendingTandemMigrationTarget()
+        if (mig != null && !mig.equals(targetAddr, ignoreCase = true)) {
+            lastAudioSeen = HashSet(connectedAddrs)
+            return
+        }
+        if (SonyEngineManager.leAudioPairingTargets().any { it.equals(targetAddr, ignoreCase = true) }) {
+            lastAudioSeen = HashSet(connectedAddrs)
+            return
+        }
+
         if (failAddr != null && failAddr != targetAddr) {
             failAddr = null
             backoffUntil = 0L
         }
         if (now < backoffUntil) {
+            lastAudioSeen = HashSet(connectedAddrs)
             return
         }
         if (connectInitiated && attemptAddr == targetAddr) {
+            if (!SonyEngineManager.isConnectInFlight() && SonyEngineManager.hasFailureSince(attemptAt)) {
+                Log.w(TAG, "Tandem connect failed quickly for $targetAddr; backing off")
+                connectInitiated = false
+                attemptAddr = null
+                failAddr = targetAddr
+                backoffUntil = now + BACKOFF_MS
+                lastAudioSeen = HashSet(connectedAddrs)
+                return
+            }
             if (now - attemptAt >= CONNECT_TIMEOUT_MS) {
                 Log.w(TAG, "Tandem connect timed out for $targetAddr after ${CONNECT_TIMEOUT_MS}ms; backing off")
                 connectInitiated = false
@@ -256,15 +338,20 @@ class HeadsetDetectService : Service() {
                 backoffUntil = now + BACKOFF_MS
                 SonyEngineManager.disconnect()
             }
+            lastAudioSeen = HashSet(connectedAddrs)
             return
         }
 
+        val triggerPopup = shouldTriggerPollPopup(targetAddr, connectedAddrs, lastAudioSeen)
         connectInitiated = true
         attemptAddr = targetAddr
         attemptAt = now
         AppLog.i(TAG, "auto-connecting Tandem to $targetName ($targetAddr)")
         SonyEngineManager.connect(targetAddr, targetName)
-        PopupGate.tryShowConnectedDeferred(this, targetAddr, targetName)
+        if (triggerPopup) {
+            PopupGate.tryShowConnectedDeferred(this, targetAddr, targetName)
+        }
+        lastAudioSeen = HashSet(connectedAddrs)
     }
 
     private fun collectConnectedSonyDevices(): List<BluetoothDevice> {
@@ -310,7 +397,9 @@ class HeadsetDetectService : Service() {
         private const val PROXY_GRACE_MS = 3_000L
         private const val CONNECT_TIMEOUT_MS = 20_000L
         private const val BACKOFF_MS = 30_000L
+        private const val IMMEDIATE_POLL_DEBOUNCE_MS = 50L
 
+        const val ACTION_CONNECTION = "io.github.bqj6666.sonyear.ACTION_CONNECTION"
         const val ACTION_MANUAL_CONTROL = "io.github.bqj6666.sonyear.MANUAL_CONTROL"
 
         @JvmField @Volatile var RUNNING = false
@@ -327,12 +416,26 @@ class HeadsetDetectService : Service() {
             }.getOrNull()
         }
 
+        internal fun shouldTriggerPollPopup(
+            addr: String,
+            audioAddrs: Set<String>,
+            prevAudioAddrs: Set<String>,
+        ): Boolean {
+            val norm = addr.trim().uppercase()
+            if (norm.isEmpty()) return false
+            if (audioAddrs.none { it.trim().uppercase() == norm }) return false
+            return prevAudioAddrs.none {
+                it.trim().uppercase() == norm || SonyDeviceService.sameHeadset(it, norm)
+            }
+        }
+
         internal fun isCurrentLinkStillPresent(
             curAddr: String,
             nowAddresses: Set<String>,
         ): Boolean {
             val normCur = curAddr.trim().uppercase()
             if (nowAddresses.any { it.trim().uppercase() == normCur }) return true
+            if (nowAddresses.any { SonyDeviceService.sameHeadset(normCur, it) }) return true
             val curRec = HeadsetRegistry.recordFor(normCur) ?: return false
             return nowAddresses.any { other ->
                 val otherRec = HeadsetRegistry.recordFor(other.trim().uppercase())

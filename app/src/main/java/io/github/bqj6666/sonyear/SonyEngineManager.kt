@@ -5,12 +5,14 @@ import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import dev.sonypods.config.CapabilityStorage
 import dev.sonypods.config.CloudModelInfoStore
 import dev.sonypods.data.DebugLogEntry
 import dev.sonypods.data.SonyHeadphoneRepository
 import dev.sonypods.data.SonyHeadphoneUiState
+import dev.sonypods.device.SonyDeviceService
 import dev.sonypods.headphones.HeadphoneFeature
 import dev.sonypods.headphones.HeadphoneFormFactor
 import dev.sonypods.protocol.ConnectionQualityMode
@@ -51,6 +53,10 @@ object SonyEngineManager {
     @Volatile private var repo: SonyHeadphoneRepository? = null
     @Volatile private var observing = false
     @Volatile private var lastBatteryBroadcastSig = ""
+    @Volatile private var manualSessionAddr: String? = null
+    @Volatile private var manualDisconnectedAddr: String? = null
+    @Volatile private var lastFailureAtMs: Long = 0L
+    @Volatile private var lastFailureReason: String? = null
 
     private val activeOfficialLeases = HashSet<String>()
     private val leaseDeaths = HashMap<String, Pair<IBinder, IBinder.DeathRecipient>>()
@@ -113,6 +119,18 @@ object SonyEngineManager {
     }
 
     private fun onSnapshot(ctx: Context, s: SonyHeadphoneUiState) {
+        if (s.permissionIssue != null && s.connectedDevice == null) {
+            lastFailureAtMs = SystemClock.elapsedRealtime()
+            lastFailureReason = s.permissionIssue
+        }
+        if (s.endpointDiagnostic != null) {
+            lastFailureAtMs = SystemClock.elapsedRealtime()
+            lastFailureReason = s.endpointDiagnostic.reason
+        }
+        if (s.connectedDevice == null && !isConnectInFlight()) {
+            manualSessionAddr = null
+        }
+
         val dev = s.connectedDevice
         val addr = dev?.address
         val name = dev?.name ?: s.deviceInfo.modelName
@@ -159,7 +177,7 @@ object SonyEngineManager {
             val uiMode = SonyAncModel.toUiMode(s.noiseControlState.controlMode)
             AncBridge.updateFromSonyState(uiMode, ancStatus)
 
-            if (s.essentialValuesReady) {
+            if (s.essentialValuesReady && s.endpointDiagnostic == null) {
                 PopupGate.flushPendingIfReady(addr, name)
             }
 
@@ -185,7 +203,19 @@ object SonyEngineManager {
 
     fun repositoryOrNull(): SonyHeadphoneRepository? = repo
 
-    fun isConnected(): Boolean = _state.value.connectedDevice != null
+    fun isConnected(): Boolean = _state.value.let { it.connectedDevice != null && it.endpointDiagnostic == null }
+
+    fun hasLiveTransport(): Boolean = repo?.hasLiveTransport() == true
+
+    fun isConnectInFlight(): Boolean = repo?.isTandemConnectInFlight() == true
+
+    fun pendingTandemMigrationTarget(): String? = repo?.pendingTandemMigrationTarget()
+
+    fun leAudioPairingTargets(): Set<String> = repo?.leAudioPairingTargets().orEmpty()
+
+    fun retryPendingTandem(reason: String) {
+        repo?.retryPendingTandem(reason)
+    }
 
     fun connectedAddress(): String? = _state.value.connectedDevice?.address
 
@@ -197,6 +227,43 @@ object SonyEngineManager {
 
     fun canWriteFeature(s: SonyHeadphoneUiState, feature: HeadphoneFeature): Boolean =
         s.connectedProfile?.let { it.supports(feature) && (it.bindingFor(feature)?.writableTypes?.isNotEmpty() ?: true) } == true
+
+    private fun matchesAddress(stored: String?, candidate: String?): Boolean {
+        val a = stored?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return false
+        val b = candidate?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return false
+        return a == b || SonyDeviceService.sameHeadset(a, b)
+    }
+
+    fun connectManual(address: String, name: String? = null) {
+        val norm = address.trim().uppercase().takeIf { it.isNotEmpty() }
+        if (norm != null) {
+            clearManualDisconnected(norm)
+        }
+        manualSessionAddr = norm
+        lastFailureAtMs = 0L
+        lastFailureReason = null
+        connect(address, name)
+    }
+
+    fun disconnectManual() {
+        manualDisconnectedAddr = connectedAddress()?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            ?: manualSessionAddr
+        manualSessionAddr = null
+        disconnect()
+    }
+
+    fun isManualSession(address: String?): Boolean = matchesAddress(manualSessionAddr, address)
+
+    fun isManualDisconnected(address: String?): Boolean = matchesAddress(manualDisconnectedAddr, address)
+
+    fun clearManualDisconnected(address: String?) {
+        if (address == null || matchesAddress(manualDisconnectedAddr, address)) {
+            manualDisconnectedAddr = null
+        }
+    }
+
+    fun hasFailureSince(sinceElapsedMs: Long): Boolean =
+        lastFailureAtMs > 0L && lastFailureAtMs >= sinceElapsedMs
 
     fun connect(address: String, name: String? = null) {
         val ctx = appContext ?: return

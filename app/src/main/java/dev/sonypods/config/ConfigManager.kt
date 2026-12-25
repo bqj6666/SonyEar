@@ -10,7 +10,7 @@ object ConfigManager {
     const val SC_SL_MODE_ON = 1
 
     data class Snapshot(
-        val scSafeListeningMode: Int = SC_SL_MODE_ON,
+        val scSafeListeningMode: Int = SC_SL_MODE_OFF,
     )
 
     @Volatile

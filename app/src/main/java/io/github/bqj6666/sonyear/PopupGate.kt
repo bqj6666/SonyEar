@@ -82,7 +82,9 @@ object PopupGate {
         keyOf(address, name)?.let { nativeShownAt[it] = now }
         name?.trim()?.takeIf { it.isNotEmpty() }?.let { nativeShownAt[it] = now }
         cancelPending()
-        Log.i(TAG, "native Fast Pair shown for $name ($address); suppressing duplicate popup")
+        val msg = "native Fast Pair shown for $name ($address); suppressing duplicate popup"
+        Log.i(TAG, msg)
+        AppLog.i(TAG, msg)
     }
 
     private fun wasNativeShownRecently(c: Context, address: String?, name: String?): Boolean {
@@ -96,12 +98,20 @@ object PopupGate {
     }
 
     @JvmStatic
+    @JvmOverloads
     @Synchronized
-    fun tryShowConnectedDeferred(c: Context, address: String?, name: String?): Boolean {
+    fun tryShowConnectedDeferred(
+        c: Context,
+        address: String?,
+        name: String?,
+        serviceStarted: Boolean = true,
+    ): Boolean {
         if (!popupEnabled(c)) return false
         if (suppressNextPopup) {
             suppressNextPopup = false
-            Log.i(TAG, "popup suppressed after Sound Connect handover")
+            val msg = "popup suppressed after Sound Connect handover"
+            Log.i(TAG, msg)
+            AppLog.i(TAG, msg)
             return false
         }
         if (!SonyDeviceMatcher.isSony(address = address, name = name)) return false
@@ -110,11 +120,14 @@ object PopupGate {
         if (key in userClosedKeys || key in connectedShown) return false
         if (wasNativeShownRecently(c, address, name)) {
             connectedShown.add(key)
+            val msg = "popup suppressed: native Fast Pair shown recently for $name ($address)"
+            Log.i(TAG, msg)
+            AppLog.i(TAG, msg)
             return false
         }
 
         appContext = c.applicationContext
-        if (!waitReady(c) || !KeepAlive.enabled(c)) {
+        if (!waitReady(c) || !KeepAlive.enabled(c) || !serviceStarted) {
             connectedShown.add(key)
             schedulePopup(c.applicationContext, address, name)
             return true
@@ -125,7 +138,9 @@ object PopupGate {
         pendingActive = true
         handler.removeCallbacks(pendingTimeout)
         handler.postDelayed(pendingTimeout, CONNECT_POPUP_TIMEOUT_MS)
-        Log.i(TAG, "deferred popup queued for $name ($address)")
+        val msg = "deferred popup queued for $name ($address)"
+        Log.i(TAG, msg)
+        AppLog.i(TAG, msg)
         return true
     }
 
@@ -184,20 +199,27 @@ object PopupGate {
     private fun emitPopup(ctx: Context, address: String?, name: String?) {
         if (!popupEnabled(ctx)) return
         if (skipLock(ctx) && isLocked(ctx)) {
-            Log.i(TAG, "popup skipped: lock screen")
+            val msg = "popup skipped: lock screen"
+            Log.i(TAG, msg)
+            AppLog.i(TAG, msg)
             return
         }
         if (skipLand(ctx) && isLandscape(ctx)) {
-            Log.i(TAG, "popup skipped: landscape")
+            val msg = "popup skipped: landscape"
+            Log.i(TAG, msg)
+            AppLog.i(TAG, msg)
             return
         }
         if (wasNativeShownRecently(ctx, address, name)) {
-            Log.i(TAG, "popup skipped: native Fast Pair already shown")
+            val msg = "popup skipped: native Fast Pair already shown"
+            Log.i(TAG, msg)
+            AppLog.i(TAG, msg)
             return
         }
         val bat = BatteryStore.resolve(address)
         val intent = Intent(ACTION_FP_TRIGGER).apply {
             setPackage(PKG_GMS)
+            addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             putExtra("device_name", name ?: "Sony Headphones")
             putExtra("android.bluetooth.device.extra.ADDRESS", address ?: "")
             putExtra("battery_single", bat.single)
@@ -208,8 +230,16 @@ object PopupGate {
             putExtra("battery_sys", bat.system)
         }
         runCatching { ctx.sendBroadcast(intent) }
-            .onFailure { Log.w(TAG, "send FASTPAIR_TRIGGER failed: $it") }
-        Log.i(TAG, "FASTPAIR_TRIGGER sent for $name ($address)")
+            .onSuccess {
+                val msg = "FASTPAIR_TRIGGER sent for $name ($address)"
+                Log.i(TAG, msg)
+                AppLog.i(TAG, msg)
+            }
+            .onFailure {
+                val msg = "send FASTPAIR_TRIGGER failed: $it"
+                Log.w(TAG, msg)
+                AppLog.w(TAG, msg)
+            }
     }
 
     @JvmStatic
@@ -218,7 +248,9 @@ object PopupGate {
         keyOf(address, name)?.let { userClosedKeys.add(it) }
         name?.trim()?.takeIf { it.isNotEmpty() }?.let { userClosedKeys.add(it) }
         cancelPending()
-        Log.i(TAG, "user closed popup for $name ($address)")
+        val msg = "user closed popup for $name ($address)"
+        Log.i(TAG, msg)
+        AppLog.i(TAG, msg)
     }
 
     @JvmStatic

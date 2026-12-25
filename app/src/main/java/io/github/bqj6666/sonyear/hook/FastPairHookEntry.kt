@@ -1448,6 +1448,10 @@ class FastPairHookEntry {
                                 && address != null && BluetoothAdapter.checkBluetoothAddress(address.uppercase())) {
                             sendLeAddr(address.uppercase())
                         }
+                        if (intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED
+                                && (SonyDeviceMatcher.isSony(address = address, name = name) || name.isNullOrEmpty())) {
+                            sLastShowMs = 0L
+                        }
                     } catch (t: Throwable) {
                         Log.d(TAG, "[FastPairHook] ACL forward fail: " + t)
                     }
