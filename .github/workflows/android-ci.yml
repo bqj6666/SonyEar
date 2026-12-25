@@ -3,7 +3,7 @@ name: Android CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['[0-9]*-*', 'v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -18,7 +18,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          tags: true
+          fetch-tags: true
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -59,6 +59,17 @@ jobs:
           SONYEAR_KEYPASS: ${{ secrets.SONYEAR_KEYPASS }}
         run: ./gradlew assembleRelease --no-daemon
 
+      - name: Verify Release APK
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
+          echo "--- version-control-info ---"
+          unzip -p "$APK" META-INF/version-control-info.textproto
+          echo "--- required entries ---"
+          unzip -l "$APK" | grep -E "META-INF/xposed/module\.prop|lib/arm64-v8a/libdexkit\.so"
+          echo "--- apksigner ---"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$APK"
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
@@ -66,3 +77,104 @@ jobs:
           path: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
+
+      - name: Generate Release Notes
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag')
+        env:
+          SONYEAR_KEYPASS: ${{ secrets.SONYEAR_KEYPASS }}
+          COMMIT_SHA: ${{ github.sha }}
+          RUN_NUMBER: ${{ github.run_number }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import re
+          from pathlib import Path
+
+          apk_path = Path("app/build/outputs/apk/release/app-release.apk")
+          data = apk_path.read_bytes()
+          sha256 = hashlib.sha256(data).hexdigest()
+          size_bytes = len(data)
+          size_mb = size_bytes / (1024 * 1024)
+
+          gradle_text = Path("app/build.gradle.kts").read_text(encoding="utf-8")
+          ver_name_m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_text)
+          ver_code_m = re.search(r'versionCode\s*=\s*(\d+)', gradle_text)
+          ver_name = ver_name_m.group(1) if ver_name_m else "unknown"
+          ver_code = ver_code_m.group(1) if ver_code_m else "unknown"
+
+          has_release_key = os.path.exists("sonyear.keystore") and bool(os.environ.get("SONYEAR_KEYPASS"))
+          if has_release_key:
+              sign_line = "签名：正式发布签名"
+          else:
+              sign_line = "签名：Android Debug 测试签名（仓库未配置 KEYSTORE_B64 / SONYEAR_KEYPASS；后续切换正式签名版前需先卸载此版本）"
+
+          is_pre = os.environ.get("EVENT_NAME") == "workflow_dispatch"
+          kind = "预发布测试构建" if is_pre else "正式发布"
+          commit_sha = os.environ["COMMIT_SHA"]
+
+          changelog_path = Path("app/src/main/assets/CHANGELOG.md")
+          changelog_section = ""
+          if changelog_path.exists():
+              lines = changelog_path.read_text(encoding="utf-8").splitlines()
+              start = None
+              for idx, line in enumerate(lines):
+                  if line.startswith("## "):
+                      start = idx + 1
+                      break
+              if start is not None:
+                  collected = []
+                  for line in lines[start:]:
+                      if line.startswith("## "):
+                          break
+                      collected.append(line)
+                  changelog_section = "\n".join(collected).strip()
+
+          if not changelog_section:
+              changelog_section = "- 详见仓库提交历史。"
+
+          body = (
+              f"提交：<code>{commit_sha}</code>\n"
+              f"版本：v{ver_name} (versionCode {ver_code}) · {kind}\n"
+              "环境：Android 12+ (minSdk 32)，架构 arm64-v8a / armeabi-v7a，Release (R8)\n"
+              f"{sign_line}\n"
+              f"APK 大小：{size_bytes} 字节（{size_mb:.2f} MB）\n"
+              f"APK SHA-256：<code>{sha256}</code>\n\n"
+              "> **安装说明**：可直接安装独立使用（免 Root）。如需启用可选的系统集成，"
+              "请在 LSPosed 中勾选模块并配置作用域：`com.google.android.gms`、`com.android.settings`，"
+              "以及可选的 `com.sony.songpal.mdr`（Sound Connect 启动时自动让位），然后重启目标进程或设备。\n\n"
+              "## 更新日志\n\n"
+              f"{changelog_section}\n"
+          )
+
+          Path("release_body.md").write_text(body, encoding="utf-8")
+          PY
+
+      - name: Publish GitHub Prerelease (workflow_dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="ci-${{ github.run_number }}"
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --prerelease \
+            --title "SonyEar v1.0.0 预发布 ($TAG)" \
+            --notes-file release_body.md \
+            "app/build/outputs/apk/release/app-release.apk#app-release.apk"
+
+      - name: Publish GitHub Release (tag push)
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          gh release create "$TAG" \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "SonyEar $TAG" \
+            --notes-file release_body.md \
+            "app/build/outputs/apk/release/app-release.apk#app-release.apk"
