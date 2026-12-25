@@ -1,0 +1,219 @@
+package io.github.bqj6666.sonyear
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Log
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/**
+ * Popup icon store supporting both:
+ * 1. User-picked override (`sony_custom_icon.png`)
+ * 2. Auto-fetched official Sony model render (`sony_cloud_icon.png`)
+ *
+ * Served cross-process via [PrefsProvider] at `content://io.github.bqj6666.sonyear.prefs/sony_icon`
+ * with zero Root requirement.
+ */
+object IconStore {
+    private const val TAG = "SonyEar/IconStore"
+
+    const val CUSTOM_FILE_NAME = "sony_custom_icon.png"
+    const val CLOUD_FILE_NAME = "sony_cloud_icon.png"
+    const val CLOUD_URL_KEY = "cloud_icon_url"
+    const val KEY_VER = "icon_ver"
+    const val URI = "content://io.github.bqj6666.sonyear.prefs/sony_icon"
+    const val MAX_BYTES = 1024 * 1024
+
+    @JvmStatic
+    fun customFile(ctx: Context): File = File(ctx.filesDir, CUSTOM_FILE_NAME)
+
+    @JvmStatic
+    fun cloudFile(ctx: Context): File = File(ctx.filesDir, CLOUD_FILE_NAME)
+
+    /** Effective icon file served to the popup: user override takes priority over cloud artwork. */
+    @JvmStatic
+    fun effectiveFile(ctx: Context): File? {
+        val custom = customFile(ctx)
+        if (custom.exists() && custom.length() > 0) return custom
+        val cloud = cloudFile(ctx)
+        if (cloud.exists() && cloud.length() > 0) return cloud
+        return null
+    }
+
+    @JvmStatic
+    fun hasCustom(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        return runCatching { customFile(c).let { it.exists() && it.length() > 0 } }.getOrDefault(false)
+    }
+
+    @JvmStatic
+    fun hasCloud(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        return runCatching { cloudFile(c).let { it.exists() && it.length() > 0 } }.getOrDefault(false)
+    }
+
+    @JvmStatic
+    fun version(ctx: Context?): Int =
+        ctx?.getSharedPreferences("cfg", Context.MODE_PRIVATE)?.getInt(KEY_VER, 0) ?: 0
+
+    @JvmStatic
+    fun savedCloudUrl(ctx: Context?): String? =
+        ctx?.getSharedPreferences("cfg", Context.MODE_PRIVATE)?.getString(CLOUD_URL_KEY, null)
+
+    @JvmStatic
+    fun saveCustom(ctx: Context?, png: ByteArray): Boolean {
+        val c = ctx ?: return false
+        if (png.isEmpty() || png.size > MAX_BYTES) return false
+        return try {
+            replaceLocal(customFile(c), png)
+            bump(c)
+            Log.i(TAG, "custom icon saved: ${png.size}B ver=${version(c)}")
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "saveCustom failed", t)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun clearCustom(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        return try {
+            customFile(c).delete()
+            bump(c)
+            Log.i(TAG, "custom icon cleared, ver=${version(c)}")
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "clearCustom failed", t)
+            false
+        }
+    }
+
+    @JvmStatic
+    fun saveCloud(ctx: Context?, url: String, png: ByteArray): Boolean {
+        val c = ctx ?: return false
+        if (png.isEmpty() || png.size > MAX_BYTES) return false
+        return try {
+            replaceLocal(cloudFile(c), png)
+            c.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
+                .putString(CLOUD_URL_KEY, url)
+                .apply()
+            bump(c)
+            Log.i(TAG, "cloud icon saved: ${png.size}B ver=${version(c)}")
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "saveCloud failed", t)
+            false
+        }
+    }
+
+    fun readPng(ctx: Context, uri: Uri): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            ?: throw IOException("Cannot open the selected image")
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IOException("Cannot decode the selected image")
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: throw IOException("Cannot decode the selected image")
+        try {
+            return compressBitmapToPng(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    fun decodeAndNormalizePng(rawBytes: ByteArray): ByteArray {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            throw IOException("Cannot decode downloaded image")
+        }
+        var sample = 1
+        while (bounds.outWidth / sample > 1024 || bounds.outHeight / sample > 1024) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+            ?: throw IOException("Cannot decode downloaded image")
+        try {
+            return compressBitmapToPng(bitmap)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    private fun compressBitmapToPng(bitmap: Bitmap): ByteArray {
+        val longSide = maxOf(bitmap.width, bitmap.height)
+        return encodePng(longSide) { target ->
+            val scale = target.toFloat() / longSide
+            val scaled = if (target < longSide) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    maxOf(1, (bitmap.width * scale).toInt()),
+                    maxOf(1, (bitmap.height * scale).toInt()),
+                    true,
+                )
+            } else {
+                bitmap
+            }
+            try {
+                ByteArrayOutputStream().use { out ->
+                    if (!scaled.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        throw IOException("PNG encoding failed")
+                    }
+                    out.toByteArray()
+                }
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
+            }
+        }
+    }
+
+    internal fun encodePng(longSide: Int, encode: (Int) -> ByteArray): ByteArray {
+        require(longSide > 0)
+        var target = minOf(longSide, 512)
+        repeat(4) {
+            val png = encode(target)
+            if (png.isEmpty()) throw IOException("PNG encoding failed")
+            if (png.size <= MAX_BYTES) return png
+            target = (target * 0.75f).toInt()
+            if (target < 128) throw IOException("Image exceeds 1 MB")
+        }
+        throw IOException("Image exceeds 1 MB")
+    }
+
+    internal fun replaceLocal(file: File, png: ByteArray) {
+        require(png.isNotEmpty() && png.size <= MAX_BYTES)
+        val tmp = File.createTempFile("sonyear-icon-", ".png", file.parentFile)
+        try {
+            tmp.outputStream().use { out ->
+                out.write(png)
+                out.fd.sync()
+            }
+            Files.move(
+                tmp.toPath(),
+                file.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    private fun bump(ctx: Context) {
+        val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        sp.edit().putInt(KEY_VER, sp.getInt(KEY_VER, 0) + 1).apply()
+    }
+}

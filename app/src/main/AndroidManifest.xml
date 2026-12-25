@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation" />
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <permission android:name="io.github.bqj6666.sonyear.permission.HOOK_IPC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="io.github.bqj6666.sonyear.permission.HOOK_IPC" />
+
+    <queries>
+        <package android:name="com.google.android.gms" />
+        <package android:name="com.android.settings" />
+        <package android:name="com.sony.songpal.mdr" />
+    </queries>
+
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="true" />
+
+    <application
+        android:label="@string/app_name"
+        android:description="@string/module_description"
+        android:icon="@mipmap/ic_launcher"
+        android:theme="@style/Theme.SonyEar"
+        android:allowBackup="false">
+
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".PermissionActivity" android:exported="false" />
+        <activity android:name=".OnboardingActivity" android:exported="false" />
+        <activity android:name=".EqEditorActivity" android:exported="false" />
+        <activity android:name=".ThemeSettingsActivity" android:exported="false" />
+        <activity android:name=".OverviewCardsActivity" android:exported="false" />
+        <activity android:name=".DebugLogActivity" android:exported="false" />
+        <activity android:name=".ConnectLogActivity" android:exported="false" />
+        <activity android:name=".ManualConnectActivity" android:exported="false" />
+        <activity android:name=".TandemDebugActivity" android:exported="false" />
+
+        <provider
+            android:name=".PrefsProvider"
+            android:authorities="io.github.bqj6666.sonyear.prefs"
+            android:exported="true" />
+
+        <provider
+            android:name=".HearableSliceProvider"
+            android:authorities="io.github.bqj6666.sonyear.slices"
+            android:exported="true" />
+
+        <service
+            android:name=".HeadsetDetectService"
+            android:exported="false" />
+
+        <service
+            android:name=".AncTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_anc_on"
+            android:label="@string/qs_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED" />
+                <action android:name="android.bluetooth.headset.profile.action.CONNECTION_STATE_CHANGED" />
+                <action android:name="android.bluetooth.action.LE_AUDIO_CONNECTION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver android:name=".AliveReceiver" android:exported="false" />
+        <receiver android:name=".NotifActionReceiver" android:exported="false" />
+    </application>
+</manifest>

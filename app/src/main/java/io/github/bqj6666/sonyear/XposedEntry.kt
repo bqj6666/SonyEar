@@ -1,0 +1,760 @@
+package io.github.bqj6666.sonyear
+
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import io.github.bqj6666.sonyear.hook.FastPairHookEntry
+import io.github.bqj6666.sonyear.hook.HearableControlHook
+import io.github.bqj6666.sonyear.hook.SoundConnectHandoverHook
+import io.github.libxposed.api.XposedModule
+import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
+import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
+import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
+import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import java.util.Collections
+import java.util.WeakHashMap
+
+/**
+ * libxposed API 102 entry point for SonyEar.
+ *
+ * Scopes:
+ * - `com.google.android.gms`: Fast Pair popup (3-mode ANC + Sony artwork + native dedup) & Hearable Controls bridge
+ * - `com.android.settings`: Connected Devices entry + Sony-only Bluetooth Details panel & official Slice fallback
+ * - `com.sony.songpal.mdr`: Optional official Sound Connect handover lease
+ */
+class XposedEntry : XposedModule() {
+    private val fastPairHook = FastPairHookEntry()
+    private val deviceInfoByPref = Collections.synchronizedMap(WeakHashMap<Any, Pair<String?, String?>>())
+
+    @Volatile private var settingsCtx: Context? = null
+    @Volatile private var lastDetailFrag: Any? = null
+    @Volatile private var detailObserver: ContentObserver? = null
+    @Volatile private var detailObserverCtx: Context? = null
+    @Volatile private var detailBtReceiver: BroadcastReceiver? = null
+    @Volatile private var detailBtReceiverCtx: Context? = null
+    @Volatile private var sourceSliceAttached = false
+
+    private fun xlog(msg: String) {
+        Log.d(TAG, msg)
+        runCatching { log(Log.INFO, TAG, msg) }
+    }
+
+    override fun onModuleLoaded(param: ModuleLoadedParam) {
+        xlog("onModuleLoaded: process=${param.processName}")
+    }
+
+    override fun onPackageReady(param: PackageReadyParam) {
+        xlog("onPackageReady: ${param.packageName}")
+        installFor(param.packageName, param.classLoader)
+    }
+
+    override fun onHotReloading(param: HotReloadingParam): Boolean {
+        xlog("onHotReloading: cleaning up")
+        clearDetailWatch()
+        runCatching { fastPairHook.unregisterAllReceivers() }
+        runCatching { HearableControlHook.shutdownForHotReload() }
+        runCatching { SoundConnectHandoverHook.onHotReloading() }
+        runCatching { DexKitLocator.releaseBridge() }
+        return true
+    }
+
+    override fun onHotReloaded(param: HotReloadedParam) {
+        xlog("onHotReloaded: process=${param.processName} oldHooks=${param.oldHookHandles.size}")
+        param.oldHookHandles.forEach { runCatching { it.unhook() } }
+        val cl = targetClassLoader() ?: return
+        runCatching { installFor(param.processName, cl) }
+            .onFailure { xlog("onHotReloaded reinstall failed: $it") }
+    }
+
+    private fun targetClassLoader(): ClassLoader? = runCatching {
+        val at = Class.forName("android.app.ActivityThread")
+        val app = HookHelper.callStaticMethod(at, "currentApplication") as? Context
+        app?.classLoader
+    }.getOrNull()
+
+    private fun installFor(name: String, cl: ClassLoader) {
+        when {
+            name.startsWith(HookIpc.SETTINGS) -> {
+                if (name == HookIpc.SETTINGS) runCatching { hookSliceManager() }
+                hookSettingsDashboard(cl)
+                hookDevicePanelBind(cl)
+                hookUpdatePreferenceOrder(cl)
+                hookDetailProfileVisibility(cl)
+            }
+            name.startsWith(HookIpc.GMS) -> {
+                fastPairHook.onGmsLoaded(this, cl)
+            }
+            name.startsWith(HookIpc.SOUND_CONNECT) -> {
+                SoundConnectHandoverHook.onSoundConnectLoaded(this, cl)
+            }
+        }
+    }
+
+    /**
+     * Single DashboardFragment hook handling both Connected Devices entry injection
+     * and Bluetooth Device Details Sony panel injection.
+     */
+    private fun hookSettingsDashboard(cl: ClassLoader) {
+        runCatching {
+            val fragCls = Class.forName("com.android.settings.dashboard.DashboardFragment", true, cl)
+            val prefCls = Class.forName("androidx.preference.Preference", true, cl)
+            val connPrefsCls = runCatching { Class.forName(CLS_CONN_PREFS, true, cl) }.getOrNull()
+            val devDetailsCls = runCatching { Class.forName(CLS_BT_DEVICE_DETAILS, true, cl) }.getOrNull()
+
+            val onCreateM = fragCls.getDeclaredMethod("onCreatePreferences", Bundle::class.java, String::class.java)
+            hook(onCreateM).intercept { chain ->
+                chain.proceed()
+                runCatching {
+                    val frag = chain.thisObject ?: return@runCatching
+                    val ctx = HookHelper.callMethod(frag, "getContext") as? Context ?: return@runCatching
+                    val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return@runCatching
+
+                    if (connPrefsCls?.isInstance(frag) == true || frag.javaClass.name == CLS_CONN_PREFS) {
+                        injectConnectedDevicesEntry(prefCls, ctx, screen)
+                        return@runCatching
+                    }
+
+                    if (devDetailsCls?.isInstance(frag) == true || frag.javaClass.name == CLS_BT_DEVICE_DETAILS) {
+                        injectDetailsPreference(prefCls, ctx, frag, screen)
+                    }
+                }.onFailure { xlog("DashboardFragment.onCreatePreferences hook err: $it") }
+                HookGuard.nullSafe(chain)
+            }
+
+            for (methodName in listOf("onStart", "onResume")) {
+                runCatching {
+                    val m = fragCls.getDeclaredMethod(methodName)
+                    hook(m).intercept { chain ->
+                        chain.proceed()
+                        runCatching {
+                            val frag = chain.thisObject ?: return@runCatching
+                            if (isSonyDetailsFragment(devDetailsCls, frag)) {
+                                showOfficialExtras(cl, frag)
+                            }
+                        }.onFailure { xlog("detail extras $methodName err: $it") }
+                        HookGuard.nullSafe(chain)
+                    }
+                }
+            }
+
+            runCatching {
+                val destroyM = runCatching { fragCls.getDeclaredMethod("onDestroy") }
+                    .getOrElse { fragCls.getMethod("onDestroy") }
+                hook(destroyM).intercept { chain ->
+                    chain.proceed()
+                    runCatching {
+                        if (chain.thisObject === lastDetailFrag) {
+                            clearDetailWatch()
+                            lastDetailFrag = null
+                            settingsCtx = null
+                            sourceSliceAttached = false
+                        }
+                    }
+                    HookGuard.nullSafe(chain)
+                }
+            }
+            xlog("hookSettingsDashboard installed")
+        }.onFailure { xlog("hookSettingsDashboard failed: $it") }
+    }
+
+    private fun injectConnectedDevicesEntry(prefCls: Class<*>, ctx: Context, screen: Any) {
+        if (HookHelper.callMethod(screen, "findPreference", KEY_ENTRY) != null) return
+        val pref = prefCls.getConstructor(Context::class.java).newInstance(ctx)
+        HookHelper.callMethod(pref, "setKey", KEY_ENTRY)
+        val zh = langZh(ctx)
+        HookHelper.callMethod(pref, "setTitle", if (zh) "Sony 耳机控制" else "Sony Headset Control")
+        HookHelper.callMethod(
+            pref,
+            "setSummary",
+            if (zh) "SonyEar：降噪 / 环境声 / EQ / DSEE / 弹窗" else "SonyEar: ANC / Ambient / EQ / DSEE / popup",
+        )
+        HookHelper.callMethod(pref, "setIntent", Intent().setClassName(HookIpc.APP, "${HookIpc.APP}.MainActivity"))
+        HookHelper.callMethod(screen, "addPreference", pref)
+        xlog("entry injected into Connected Devices")
+    }
+
+    private fun injectDetailsPreference(prefCls: Class<*>, ctx: Context, frag: Any, screen: Any) {
+        if (!featEnabled(ctx, "feat_detail_panel")) return
+        val devName = detailDeviceName(frag)
+        val devAddr = detailDeviceAddress(frag)
+        if (!SonyDeviceMatcher.isSony(address = devAddr, name = devName)) return
+
+        settingsCtx = ctx.applicationContext ?: ctx
+        lastDetailFrag = frag
+        sourceSliceAttached = false
+        if (HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY) != null) return
+
+        val pref = prefCls.getConstructor(Context::class.java).newInstance(ctx)
+        HookHelper.callMethod(pref, "setKey", DeviceDetailsPanel.KEY)
+        deviceInfoByPref[pref] = devAddr to devName
+        val zh = langZh(ctx)
+        HookHelper.callMethod(pref, "setTitle", if (zh) "Sony 耳机控制" else "Sony Headset Control")
+        HookHelper.callMethod(
+            pref,
+            "setSummary",
+            if (zh) "降噪 / 环境声 / 抗风噪 / DSEE / 连接质量" else "ANC / Ambient / Wind / DSEE / Quality",
+        )
+        DeviceDetailsPanel.showAncRow = featEnabled(ctx, "feat_detail_anc_selfdraw")
+        HookHelper.callMethod(screen, "addPreference", pref)
+        xlog("Sony details preference injected for $devName ($devAddr)")
+    }
+
+    /**
+     * Bind our panel inside Preference.onBindViewHolder and strip stale panels when recycled
+     * onto official rows, avoiding duplicate/blank rows across AOSP 14-16 preference reordering.
+     */
+    private fun hookDevicePanelBind(cl: ClassLoader) {
+        runCatching {
+            val prefCls = Class.forName("androidx.preference.Preference", true, cl)
+            val holderCls = Class.forName("androidx.preference.PreferenceViewHolder", true, cl)
+            val bindM = prefCls.getDeclaredMethod("onBindViewHolder", holderCls)
+            hook(bindM).intercept { chain ->
+                runCatching {
+                    val pref = chain.thisObject ?: return@runCatching
+                    val key = HookHelper.callMethod(pref, "getKey") as? String
+                    val holder = chain.args.getOrNull(0) ?: return@runCatching
+                    val itemView = HookHelper.getObjectField(holder, "itemView") as? ViewGroup ?: return@runCatching
+
+                    if (key != DeviceDetailsPanel.KEY) {
+                        itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY)?.let { stale ->
+                            itemView.removeView(stale)
+                            for (ci in 0 until itemView.childCount) {
+                                itemView.getChildAt(ci).visibility = View.VISIBLE
+                            }
+                        }
+                        return@runCatching
+                    }
+
+                    if (itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY) == null) {
+                        val ctx = itemView.context
+                        DeviceDetailsPanel.showAncRow = featEnabled(ctx, "feat_detail_anc_selfdraw")
+                        lateinit var panel: View
+                        panel = DeviceDetailsPanel.buildView(ctx) { cmd ->
+                            sendDeviceCommand(ctx, cmd)
+                            fetchDcState(ctx)?.let { DeviceDetailsPanel.refresh(panel, it) }
+                        }
+                        for (ci in 0 until itemView.childCount) {
+                            val child = itemView.getChildAt(ci)
+                            if (child.tag != DeviceDetailsPanel.KEY) child.visibility = View.GONE
+                        }
+                        itemView.addView(panel, ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ))
+                        fetchDcState(ctx)?.let { DeviceDetailsPanel.refresh(panel, it) }
+                        val rowsRoot = itemView.rootView
+                        panel.post { normalizePanelRows(rowsRoot) }
+                        panel.postDelayed({ normalizePanelRows(rowsRoot) }, 600L)
+                        panel.postDelayed({ normalizePanelRows(rowsRoot) }, 1500L)
+                        attachPanelObserver(cl, ctx, itemView, panel)
+                    } else {
+                        val panel = itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY)
+                        panel?.let { DeviceDetailsPanel.refreshFromLatest(it) }
+                    }
+                }.onFailure { xlog("device panel bind error: $it") }
+                chain.proceed()
+            }
+            xlog("hookDevicePanelBind installed")
+        }.onFailure { xlog("hookDevicePanelBind failed: $it") }
+    }
+
+    private fun attachPanelObserver(cl: ClassLoader, ctx: Context, itemView: ViewGroup, panel: View) {
+        panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            private var observer: ContentObserver? = null
+            override fun onViewAttachedToWindow(v: View) {
+                DeviceDetailsPanel.refreshFromLatest(v)
+                val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+                    override fun onChange(selfChange: Boolean) {
+                        runCatching {
+                            val st = fetchDcState(ctx)
+                            val frag = lastDetailFrag
+                            if (st != null) {
+                                val pageRoot = (HookHelper.callMethod(frag, "getView") as? View)?.rootView
+                                    ?: itemView.rootView
+                                DeviceDetailsPanel.refreshAll(pageRoot, st)
+                            }
+                            if (frag != null) applyControlSliceState(cl, ctx, frag)
+                        }
+                    }
+                }
+                observer = obs
+                runCatching {
+                    ctx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.DC_CMD_URI), false, obs)
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                val obs = observer ?: return
+                observer = null
+                runCatching { ctx.contentResolver.unregisterContentObserver(obs) }
+            }
+        })
+    }
+
+    private fun hookUpdatePreferenceOrder(cl: ClassLoader) {
+        runCatching {
+            val cfgCls = Class.forName("com.android.settings.bluetooth.BluetoothDetailsConfigurableFragment", true, cl)
+            val devDetailsCls = runCatching { Class.forName(CLS_BT_DEVICE_DETAILS, true, cl) }.getOrNull()
+            val orderM = cfgCls.getDeclaredMethod("updatePreferenceOrder")
+            hook(orderM).intercept { chain ->
+                chain.proceed()
+                runCatching {
+                    val frag = chain.thisObject ?: return@runCatching
+                    if (isSonyDetailsFragment(devDetailsCls, frag)) {
+                        Handler(Looper.getMainLooper()).post {
+                            runCatching { showOfficialExtras(cl, frag) }
+                                .onFailure { xlog("updatePreferenceOrder extras err: $it") }
+                        }
+                    }
+                }
+                HookGuard.nullSafe(chain)
+            }
+            xlog("hookUpdatePreferenceOrder installed")
+        }.onFailure { xlog("hookUpdatePreferenceOrder failed: $it") }
+    }
+
+    private fun showOfficialExtras(cl: ClassLoader, frag: Any) {
+        val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
+        lastDetailFrag = frag
+        val ctx = HookHelper.callMethod(frag, "getContext") as? Context ?: return
+        settingsCtx = ctx.applicationContext ?: ctx
+        val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
+        val devAddr = detailDeviceAddress(frag)
+        val devName = detailDeviceName(frag)
+        val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
+        DeviceDetailsPanel.showAncRow = selfDrawPanel
+
+        if (!selfDrawPanel && !sourceSliceAttached) {
+            val dev = detailDevice(frag)
+            val synthGms = if (!devAddr.isNullOrEmpty()) {
+                Uri.parse(
+                    "content://com.google.android.gms.nearby.fastpair/hearable_control?address=" +
+                        devAddr + "&view_width=" + ctx.resources.displayMetrics.widthPixels,
+                )
+            } else null
+            val gmsUri = controlSliceUri(cl, ctx, dev) ?: synthGms
+            val useGms = gmsUri != null && sliceHasContent(ctx, gmsUri)
+            val targetUri = if (useGms) gmsUri else {
+                devAddr?.let {
+                    Uri.parse("${HearableSliceProvider.uriFor(it, devName)}&v=${System.currentTimeMillis()}")
+                }
+            }
+            if (targetUri != null) {
+                attachControlSlice(cl, ctx, screen, targetUri)
+            }
+        }
+
+        applyControlSliceState(cl, ctx, frag)
+        watchDetailState(cl, ctx, frag)
+
+        if (cat != null && hasVisibleChild(cat)) {
+            HookHelper.callMethod(cat, "setVisible", true)
+            showGroupsWithVisibleChild(cl, cat)
+        }
+        val hostView = HookHelper.callMethod(frag, "getView") as? View
+        hostView?.postDelayed({ normalizePanelRows(hostView) }, 1200L)
+        repairListOrder(hostView)
+        val ui = Handler(Looper.getMainLooper())
+        ui.postDelayed({ repairListOrder(hostView) }, 400L)
+        ui.postDelayed({ repairListOrder(hostView) }, 1200L)
+    }
+
+    private fun applyControlSliceState(cl: ClassLoader, ctx: Context, frag: Any) {
+        runCatching {
+            val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
+            val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
+            val hasSlice = !selfDrawPanel && (sourceSliceAttached || controlSliceUri(cl, ctx, detailDevice(frag)) != null)
+            val st = fetchDcState(ctx)
+            val connected = st?.connected == true
+            val ready = st?.ready == true
+            val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
+
+            val slicePref = HookHelper.callMethod(screen, "findPreference", KEY_SLICE_CONTROL)
+            val loadingPref = HookHelper.callMethod(screen, "findPreference", KEY_LOADING)
+            val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY)
+
+            val showSlice = hasSlice && connected && ready
+            val showLoading = hasSlice && (!connected || !ready)
+            val showPanel = featEnabled(ctx, "feat_detail_panel")
+
+            for ((pref, visible) in listOf(
+                slicePref to showSlice,
+                loadingPref to showLoading,
+                panelPref to showPanel,
+            )) {
+                if (pref == null) continue
+                if (visible && cat != null && HookHelper.callMethod(pref, "getParent") !== screen) {
+                    HookHelper.callMethod(cat, "removePreference", pref)
+                    HookHelper.callMethod(screen, "addPreference", pref)
+                }
+                HookHelper.callMethod(pref, "setVisible", visible)
+            }
+
+            runCatching {
+                val sliceCat = HookHelper.callMethod(screen, "findPreference", "bt_device_slice_category")
+                if (sliceCat != null) {
+                    HookHelper.callMethod(sliceCat, "setVisible", hasSlice)
+                }
+            }
+            placeOurRows(screen)
+        }.onFailure { xlog("applyControlSliceState failed: $it") }
+    }
+
+    private fun watchDetailState(cl: ClassLoader, ctx: Context, frag: Any) {
+        clearDetailWatch()
+        val appCtx = ctx.applicationContext ?: ctx
+        val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (lastDetailFrag !== frag) return
+                runCatching { applyControlSliceState(cl, appCtx, frag) }
+            }
+        }
+        runCatching {
+            appCtx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.DC_CMD_URI), false, obs)
+            detailObserver = obs
+            detailObserverCtx = appCtx
+        }
+        val rcv = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (lastDetailFrag !== frag) return
+                runCatching { applyControlSliceState(cl, appCtx, frag) }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appCtx.registerReceiver(rcv, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appCtx.registerReceiver(rcv, filter)
+            }
+            detailBtReceiver = rcv
+            detailBtReceiverCtx = appCtx
+        }
+    }
+
+    private fun clearDetailWatch() {
+        detailBtReceiver?.let { r ->
+            runCatching { detailBtReceiverCtx?.unregisterReceiver(r) }
+        }
+        detailBtReceiver = null
+        detailBtReceiverCtx = null
+        detailObserver?.let { ob ->
+            runCatching { detailObserverCtx?.contentResolver?.unregisterContentObserver(ob) }
+        }
+        detailObserver = null
+        detailObserverCtx = null
+    }
+
+    private fun placeOurRows(screen: Any) {
+        runCatching {
+            val anchor = HookHelper.callMethod(screen, "findPreference", KEY_ANCHOR_ROWS) ?: return
+            val base = (HookHelper.callMethod(anchor, "getOrder") as? Int) ?: return
+            var next = base + 1
+            for (key in listOf(KEY_SLICE_CONTROL, KEY_LOADING, DeviceDetailsPanel.KEY)) {
+                val pref = HookHelper.callMethod(screen, "findPreference", key) ?: continue
+                val parent = HookHelper.callMethod(pref, "getParent")
+                if (parent != null && parent !== screen) {
+                    HookHelper.callMethod(parent, "removePreference", pref)
+                    HookHelper.callMethod(screen, "addPreference", pref)
+                }
+                HookHelper.callMethod(pref, "setOrder", next++)
+            }
+        }
+    }
+
+    private fun normalizePanelRows(anchor: View?) {
+        runCatching {
+            val rv = findRecyclerById(anchor) ?: return
+            val adapter = HookHelper.callMethod(rv, "getAdapter") ?: return
+            for (i in 0 until rv.childCount) {
+                val row = rv.getChildAt(i) as? ViewGroup ?: continue
+                val pv = row.findViewWithTag<View>(DeviceDetailsPanel.KEY)
+                val pos = (HookHelper.callMethod(rv, "getChildAdapterPosition", row) as? Int) ?: -1
+                val item = if (pos >= 0) HookHelper.callMethod(adapter, "getItem", pos) else null
+                if ((HookHelper.callMethod(item, "getKey") as? String) == DeviceDetailsPanel.KEY) {
+                    row.visibility = View.VISIBLE
+                    pv?.visibility = View.VISIBLE
+                } else if (pv != null) {
+                    row.removeView(pv)
+                    for (ci in 0 until row.childCount) row.getChildAt(ci).visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
+    private fun repairListOrder(view: View?) {
+        runCatching { findRecyclerById(view)?.requestLayout() }
+    }
+
+    private fun showGroupsWithVisibleChild(cl: ClassLoader, group: Any) {
+        val groupCls = runCatching { Class.forName("androidx.preference.PreferenceGroup", true, cl) }.getOrNull() ?: return
+        val n = (HookHelper.callMethod(group, "getPreferenceCount") as? Int) ?: return
+        for (i in 0 until n) {
+            val child = HookHelper.callMethod(group, "getPreference", i) ?: continue
+            if (!groupCls.isInstance(child)) continue
+            if (!hasVisibleChild(child)) continue
+            HookHelper.callMethod(child, "setVisible", true)
+            showGroupsWithVisibleChild(cl, child)
+        }
+    }
+
+    private fun findRecyclerById(root: View?): ViewGroup? {
+        val v = root ?: return null
+        if (v is ViewGroup) {
+            if (v.id != -1) {
+                val entry = runCatching { v.resources.getResourceEntryName(v.id) }.getOrNull()
+                if (entry == "recycler_view") return v
+            }
+            for (i in 0 until v.childCount) {
+                findRecyclerById(v.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun hasVisibleChild(group: Any): Boolean {
+        val n = (HookHelper.callMethod(group, "getPreferenceCount") as? Int) ?: return false
+        for (i in 0 until n) {
+            val c = HookHelper.callMethod(group, "getPreference", i) ?: continue
+            if (HookHelper.callMethod(c, "isVisible") == true) return true
+        }
+        return false
+    }
+
+    private fun controlSliceUri(cl: ClassLoader, ctx: Context, device: Any?): Uri? {
+        if (device == null) return null
+        return runCatching {
+            val bt = Class.forName("com.android.settingslib.bluetooth.BluetoothUtils", true, cl)
+            val raw = HookHelper.callStaticMethod(
+                bt,
+                "getFastPairCustomizedField",
+                device,
+                "HEARABLE_CONTROL_SLICE_WITH_WIDTH",
+            ) as? String
+            if (raw.isNullOrEmpty()) return null
+            val w = ctx.resources.displayMetrics.widthPixels
+            Uri.parse(raw.replace("view_width=", "view_width=$w"))
+        }.getOrNull()
+    }
+
+    private fun sliceHasContent(ctx: Context, uri: Uri): Boolean = runCatching {
+        val smCls = Class.forName("android.app.slice.SliceManager")
+        val sm = ctx.getSystemService("slice") ?: return@runCatching false
+        val bind = smCls.declaredMethods.firstOrNull {
+            it.name == "bindSlice" && it.parameterTypes.size == 2
+        }?.apply { isAccessible = true } ?: return@runCatching false
+        val slice = bind.invoke(sm, uri, Collections.emptySet<Any>()) ?: return@runCatching false
+        val items = slice.javaClass.getMethod("getItems").invoke(slice) as? List<*>
+        (items?.size ?: 0) > 0
+    }.getOrDefault(false)
+
+    private fun attachControlSlice(cl: ClassLoader, ctx: Context, screen: Any, uri: Uri) {
+        runCatching {
+            val ctrl = Class.forName("com.android.settings.slices.SlicePreferenceController", true, cl)
+                .getConstructor(Context::class.java, String::class.java)
+                .newInstance(ctx, KEY_SLICE_CONTROL)
+            HookHelper.callMethod(ctrl, "setSliceUri", uri)
+            HookHelper.callMethod(ctrl, "displayPreference", screen)
+            HookHelper.callMethod(ctrl, "onStart")
+            sourceSliceAttached = true
+            xlog("control slice attached: $uri")
+        }.onFailure { xlog("attachControlSlice failed: $it") }
+    }
+
+    /**
+     * Prevent ROMs from hiding Call Audio / Media Audio / HD Audio profile rows on Sony headsets.
+     */
+    private fun hookDetailProfileVisibility(cl: ClassLoader) {
+        runCatching {
+            val implCls = Class.forName("com.android.settings.bluetooth.BluetoothFeatureProviderImpl", true, cl)
+            val m = implCls.getDeclaredMethod("getInvisibleProfilePreferenceKeys", Context::class.java, BluetoothDevice::class.java)
+            hook(m).intercept { chain ->
+                val isSony = runCatching {
+                    val dev = chain.args.getOrNull(1) as? BluetoothDevice
+                    dev != null && SonyDeviceMatcher.isSony(address = dev.address, name = runCatching { dev.name }.getOrNull())
+                }.getOrDefault(false)
+                if (isSony) return@intercept HookGuard.safe(chain, Collections.emptySet<String>())
+                chain.proceed()
+            }
+            xlog("hookDetailProfileVisibility provider installed")
+        }
+        runCatching {
+            val ctrlCls = Class.forName("com.android.settings.bluetooth.BluetoothDetailsProfilesController", true, cl)
+            val m = ctrlCls.getDeclaredMethod("setInvisibleProfiles", List::class.java)
+            hook(m).intercept { chain ->
+                val isSony = runCatching {
+                    val cached = cachedDeviceOf(chain.thisObject) ?: return@runCatching false
+                    val name = HookHelper.callMethod(cached, "getName") as? String
+                    val addr = HookHelper.callMethod(cached, "getAddress") as? String
+                    SonyDeviceMatcher.isSony(address = addr, name = name)
+                }.getOrDefault(false)
+                if (isSony) return@intercept HookGuard.safe(chain, null)
+                chain.proceed()
+            }
+            xlog("hookDetailProfileVisibility controller installed")
+        }
+    }
+
+    private fun hookSliceManager() {
+        runCatching {
+            val smCls = Class.forName("android.app.slice.SliceManager")
+            val targets = smCls.declaredMethods.filter { it.name == "bindSlice" }
+            for (m in targets) runCatching {
+                m.isAccessible = true
+                hook(m).intercept { chain ->
+                    val uri = chain.args.getOrNull(0) as? Uri
+                    val ctx = settingsCtx ?: runCatching {
+                        val f = chain.thisObject!!.javaClass.getDeclaredField("mContext")
+                        f.isAccessible = true
+                        f.get(chain.thisObject) as? Context
+                    }.getOrNull()
+                    val eligible = ctx != null && uri != null &&
+                        HearableSliceProvider.isHostUri(uri.scheme, uri.authority, uri.path)
+                    val res = chain.proceed()
+                    if (!eligible) return@intercept res
+                    val hasContent = res != null && runCatching {
+                        (res.javaClass.getMethod("getItems").invoke(res) as? List<*>)?.isNotEmpty() == true
+                    }.getOrDefault(false)
+                    if (hasContent) return@intercept res
+                    runCatching { HearableSliceProvider.buildFor(ctx, uri) }.getOrNull() ?: res
+                }
+            }
+            xlog("hookSliceManager installed (${targets.size})")
+        }.onFailure { xlog("hookSliceManager failed: $it") }
+    }
+
+    private fun isSonyDetailsFragment(devDetailsCls: Class<*>?, frag: Any): Boolean {
+        val match = devDetailsCls?.isInstance(frag) == true || frag.javaClass.name == CLS_BT_DEVICE_DETAILS
+        if (!match) return false
+        return SonyDeviceMatcher.isSony(address = detailDeviceAddress(frag), name = detailDeviceName(frag))
+    }
+
+    private fun cachedDeviceOf(target: Any?): Any? {
+        if (target == null) return null
+        return HookHelper.getObjectField(target, "cachedDevice")
+            ?: HookHelper.getObjectField(target, "mCachedDevice")
+    }
+
+    private fun detailDevice(frag: Any?): Any? =
+        HookHelper.callMethod(cachedDeviceOf(frag), "getDevice")
+
+    private fun detailDeviceName(frag: Any?): String? {
+        val direct = runCatching { HookHelper.callMethod(frag, "getDeviceName") as? String }.getOrNull()
+        if (!direct.isNullOrEmpty()) return direct
+        return HookHelper.callMethod(cachedDeviceOf(frag), "getName") as? String
+    }
+
+    private fun detailDeviceAddress(frag: Any?): String? =
+        HookHelper.callMethod(cachedDeviceOf(frag), "getAddress") as? String
+
+    private fun sendDeviceCommand(ctx: Context, cmd: DeviceDetailsPanel.Command) {
+        runCatching {
+            val b = Uri.parse(PrefsProvider.DC_CMD_URI).buildUpon()
+            when (cmd) {
+                is DeviceDetailsPanel.Command.SetAncMode -> {
+                    b.appendQueryParameter("action", "set_anc")
+                    b.appendQueryParameter("mode", cmd.mode.toString())
+                }
+                is DeviceDetailsPanel.Command.SetAmbientLevel -> {
+                    b.appendQueryParameter("action", "set_ambient_level")
+                    b.appendQueryParameter("level", cmd.level.toString())
+                }
+                is DeviceDetailsPanel.Command.SetAmbientVoiceMode -> {
+                    b.appendQueryParameter("action", "set_ambient_voice")
+                    b.appendQueryParameter("enabled", cmd.enabled.toString())
+                }
+                is DeviceDetailsPanel.Command.SetWindNoiseReduction -> {
+                    b.appendQueryParameter("action", "set_wind")
+                    b.appendQueryParameter("enabled", cmd.enabled.toString())
+                }
+                is DeviceDetailsPanel.Command.SetDseeEnabled -> {
+                    b.appendQueryParameter("action", "set_dsee")
+                    b.appendQueryParameter("enabled", cmd.enabled.toString())
+                }
+                is DeviceDetailsPanel.Command.SetConnectionQuality -> {
+                    b.appendQueryParameter("action", "set_conn_quality")
+                    b.appendQueryParameter("mode", cmd.mode.name)
+                }
+            }
+            ctx.contentResolver.query(b.build(), null, null, null, null)?.close()
+        }.onFailure { xlog("sendDeviceCommand error: $it") }
+    }
+
+    private fun fetchDcState(ctx: Context): ControlPanel.State? = runCatching {
+        val uri = Uri.parse(PrefsProvider.DC_CMD_URI).buildUpon()
+            .appendQueryParameter("action", "fetch").build()
+        val cur = ctx.contentResolver.query(uri, null, null, null, null) ?: return@runCatching null
+        val map = HashMap<String, String>()
+        cur.use {
+            while (it.moveToNext()) map[it.getString(0)] = it.getString(1) ?: ""
+        }
+        ControlPanel.State(
+            connected = map["connected"] == "1",
+            ready = map["ready"] == "1",
+            ancSupported = map["ancSupported"] == "1",
+            ancMode = map["anc"]?.toIntOrNull() ?: -1,
+            ambientLevel = map["ambientLevel"]?.toIntOrNull() ?: 10,
+            ambientVoice = map["ambientVoice"] == "1",
+            supportsAmbient = map["supportsAmbient"] == "1",
+            windSupported = map["windSupported"] == "1",
+            windOn = map["windOn"] == "1",
+            dseeSupported = map["dseeSupported"] == "1",
+            dseeOn = map["dseeOn"] == "1",
+            dseeGen = map["dseeGen"].orEmpty(),
+            connQualitySupported = map["connQualitySupported"] == "1",
+            connQualityMode = map["connQualityMode"].orEmpty(),
+            connQualityEnabled = map["connQualityEnabled"] != "0",
+            connQualitySwitching = map["connQualitySwitching"] == "1",
+        )
+    }.getOrNull()
+
+    private fun featEnabled(ctx: Context, key: String): Boolean = runCatching {
+        val cur = ctx.contentResolver.query(
+            Uri.parse("content://${PrefsProvider.AUTHORITY}/$key"),
+            null, null, null, null,
+        ) ?: return@runCatching true
+        cur.use { if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow("_value")) == 1 else true }
+    }.getOrDefault(true)
+
+    private fun langZh(ctx: Context): Boolean = runCatching {
+        val cur = ctx.contentResolver.query(
+            Uri.parse("content://${PrefsProvider.AUTHORITY}/lang"),
+            null, null, null, null,
+        ) ?: return@runCatching Lang.isZh(ctx)
+        cur.use {
+            if (!it.moveToFirst()) Lang.isZh(ctx)
+            else when (it.getInt(it.getColumnIndexOrThrow("_value"))) {
+                1, 3 -> true
+                2 -> false
+                else -> Lang.isZh(ctx)
+            }
+        }
+    }.getOrDefault(true)
+
+    companion object {
+        private const val TAG = "SonyEar"
+        private const val KEY_ENTRY = "sonyear_entry"
+        private const val KEY_SLICE_CONTROL = "bt_extra_control"
+        private const val KEY_LOADING = "loading_pref"
+        private const val KEY_ANCHOR_ROWS = "action_buttons"
+        private const val CLS_CONN_PREFS = "com.android.settings.connecteddevice.AdvancedConnectedDeviceDashboardFragment"
+        private const val CLS_BT_DEVICE_DETAILS = "com.android.settings.bluetooth.BluetoothDeviceDetailsFragment"
+    }
+}

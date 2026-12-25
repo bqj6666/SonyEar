@@ -1,0 +1,136 @@
+package io.github.bqj6666.sonyear
+
+import android.content.Context
+import android.util.Log
+import dev.sonypods.config.CloudModelInfoNetwork
+import dev.sonypods.config.CloudModelInfoStore
+import dev.sonypods.data.SonyHeadphoneUiState
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * App-process manager for fetching the official Sony cloud model catalog
+ * and caching the matched model render PNG into [IconStore.cloudFile].
+ */
+object SonyCloudImageManager {
+    private const val TAG = "SonyEar/CloudImage"
+    private const val CONNECT_TIMEOUT_MS = 8_000
+    private const val READ_TIMEOUT_MS = 12_000
+    private const val MAX_DOWNLOAD_BYTES = 4 * 1024 * 1024
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val catalogMutex = Mutex()
+    private val inFlightUrls = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightModels = ConcurrentHashMap.newKeySet<String>()
+    private val failedUrls = ConcurrentHashMap.newKeySet<String>()
+    private val failedModels = ConcurrentHashMap.newKeySet<String>()
+
+    fun onState(context: Context, state: SonyHeadphoneUiState, onCatalogUpdated: () -> Unit = {}) {
+        val app = context.applicationContext ?: context
+        if (state.connectedDevice == null) return
+        val modelName = state.deviceInfo.modelName?.takeIf { it.isNotBlank() }
+        val imageUrl = state.deviceInfo.modelImageUrl?.takeIf { it.isNotBlank() }
+
+        if (imageUrl != null) {
+            ensureImageDownloaded(app, imageUrl)
+        } else if (modelName != null) {
+            ensureCatalogForModel(app, modelName, onCatalogUpdated)
+        }
+    }
+
+    private fun ensureCatalogForModel(
+        context: Context,
+        modelName: String,
+        onCatalogUpdated: () -> Unit,
+    ) {
+        val normalized = modelName.trim().lowercase(Locale.ROOT)
+        if (normalized in failedModels || !inFlightModels.add(normalized)) return
+        scope.launch {
+            try {
+                catalogMutex.withLock {
+                    if (normalized in failedModels) return@withLock
+                    val prefs = CloudModelInfoStore.preferences(context)
+                    val existing = CloudModelInfoStore.parseRecords(CloudModelInfoStore.readCachedJson(prefs))
+                    if (existing.any { it.modelName?.trim()?.lowercase(Locale.ROOT) == normalized }) {
+                        return@withLock
+                    }
+                    val fetched = runCatching { CloudModelInfoNetwork.fetchCatalog() }
+                        .onFailure { Log.w(TAG, "cloud catalog fetch failed for $modelName", it) }
+                        .getOrNull()
+                        ?.takeIf { it.isNotEmpty() }
+                    if (fetched == null) {
+                        failedModels.add(normalized)
+                        return@withLock
+                    }
+                    runCatching { CloudModelInfoStore.saveCachedJson(prefs, fetched) }
+                        .onFailure { Log.w(TAG, "failed saving cloud catalog", it) }
+                    if (fetched.any { it.modelName?.trim()?.lowercase(Locale.ROOT) == normalized }) {
+                        onCatalogUpdated()
+                    } else {
+                        failedModels.add(normalized)
+                    }
+                }
+            } finally {
+                inFlightModels.remove(normalized)
+            }
+        }
+    }
+
+    private fun ensureImageDownloaded(context: Context, imageUrl: String) {
+        if (imageUrl == IconStore.savedCloudUrl(context) && IconStore.hasCloud(context)) return
+        if (imageUrl in failedUrls || !inFlightUrls.add(imageUrl)) return
+        scope.launch {
+            try {
+                val raw = downloadBytes(imageUrl)
+                if (raw == null || raw.isEmpty()) {
+                    failedUrls.add(imageUrl)
+                    return@launch
+                }
+                val png = IconStore.decodeAndNormalizePng(raw)
+                if (IconStore.saveCloud(context, imageUrl, png)) {
+                    CtrlBus.postDcChanged()
+                }
+            } catch (t: Throwable) {
+                failedUrls.add(imageUrl)
+                Log.w(TAG, "cloud image download failed url=$imageUrl", t)
+            } finally {
+                inFlightUrls.remove(imageUrl)
+            }
+        }
+    }
+
+    private fun downloadBytes(urlString: String): ByteArray? {
+        if (!urlString.startsWith("https://")) return null
+        val conn = (URL(urlString).openConnection() as HttpURLConnection).apply {
+            connectTimeout = CONNECT_TIMEOUT_MS
+            readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = true
+        }
+        return try {
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.use { input ->
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_DOWNLOAD_BYTES) return null
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

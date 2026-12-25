@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SonyEar</string>
+    <string name="qs_tile_label">Noise Control</string>
+    <string name="module_description">A dedicated AOSP companion &amp; LSPosed enhancement tool for Sony Bluetooth headphones with Material 3 Expressive UI, supporting both rooted (LSPosed) and non-rooted environments.</string>
+
+    <string name="unknown_sony_device">Sony headphones</string>
+    <string name="qa_service_none">No action</string>
+    <string name="qa_service_spotify">Spotify</string>
+    <string name="qa_service_endel">Endel</string>
+    <string name="qa_service_amazon_music">Amazon Music</string>
+    <string name="qa_service_tencent_xiaowei">Tencent Xiaowei</string>
+    <string name="qa_service_ximalaya">Ximalaya</string>
+    <string name="qa_service_kugou_music">Kugou Music</string>
+    <string name="qa_service_qq_music">QQ Music</string>
+    <string name="qa_service_eye_navi">Eye Navi</string>
+    <string name="qa_service_netease_music">NetEase Cloud Music</string>
+    <string name="qa_service_apple_music">Apple Music</string>
+    <string name="qa_service_youtube_music">YouTube Music</string>
+    <string name="qa_service_unknown_fmt">Unknown (0x%1$02X)</string>
+
+    <string name="pairer_bluetooth_off">Bluetooth is off</string>
+    <string name="pairer_identity_not_found">Couldn\'t find the headset\'s LE Audio identity. Put the headset into pairing mode and try again.</string>
+    <string name="pairer_scan_unavailable">BLE scanning is unavailable</string>
+    <string name="pairer_clearing_classic_bond">Removing the existing pairing so the LE Audio identity can be bonded…</string>
+    <string name="pairer_clear_failed">Couldn\'t remove the existing pairing, so the second earbud can\'t be bonded. Unpair the headset in Bluetooth settings and try again.</string>
+    <string name="pairer_scanning_for_identity">Reset the headset into pairing mode; searching for its LE Audio identity</string>
+    <string name="pairer_pairing_identity">Pairing LE Audio identity %1$s</string>
+    <string name="pairer_bond_rejected">Bonding was rejected or interrupted</string>
+    <string name="pairer_joining_set">Waiting for the other earbud to join the set…</string>
+    <string name="pairer_set_incomplete">Only one earbud joined the set, so LE Audio was left off. Put both buds in the case and try again.</string>
+</resources>

@@ -1,0 +1,10 @@
+id=io.github.bqj6666.sonyear
+name=SonyEar
+version=1.0.0
+author=bqj6666
+homepage=https://github.com/bqj6666/SonyEar
+description=Sony Bluetooth headphones AOSP companion & LSPosed module
+minApiVersion=101
+targetApiVersion=102
+staticScope=true
+autoHotReload=true
