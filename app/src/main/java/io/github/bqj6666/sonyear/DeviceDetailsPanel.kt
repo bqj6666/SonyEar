@@ -69,15 +69,13 @@ object DeviceDetailsPanel {
 
         // Guard ANC row construction so unexpected cross-process resource issues never collapse the panel.
         try {
-            if (showAncRow) {
-                root.addView(
-                    ControlPanel.buildAncRow(themed, pal) { mode -> safeCommand(Command.SetAncMode(mode)) },
-                    LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                    ),
-                )
-            }
+            root.addView(
+                ControlPanel.buildAncRow(themed, pal) { mode -> safeCommand(Command.SetAncMode(mode)) },
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
         } catch (t: Throwable) {
             Log.w(TAG, "anc row build fail", t)
         }

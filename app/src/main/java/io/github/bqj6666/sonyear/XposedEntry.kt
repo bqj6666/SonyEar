@@ -45,6 +45,8 @@ class XposedEntry : XposedModule() {
     @Volatile private var detailBtReceiver: BroadcastReceiver? = null
     @Volatile private var detailBtReceiverCtx: Context? = null
     @Volatile private var sourceSliceAttached = false
+    @Volatile private var activeSliceController: Any? = null
+    @Volatile private var activeSliceFrag: Any? = null
 
     private fun xlog(msg: String) {
         Log.d(TAG, msg)
@@ -63,6 +65,7 @@ class XposedEntry : XposedModule() {
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         xlog("onHotReloading: cleaning up")
         clearDetailWatch()
+        runCatching { stopActiveSliceController() }
         runCatching { fastPairHook.unregisterAllReceivers() }
         runCatching { HearableControlHook.shutdownForHotReload() }
         runCatching { SoundConnectHandoverHook.onHotReloading() }
@@ -88,6 +91,7 @@ class XposedEntry : XposedModule() {
         when {
             name.startsWith(HookIpc.SETTINGS) -> {
                 if (name == HookIpc.SETTINGS) runCatching { hookSliceManager() }
+                hookSlicePreferenceGuard(cl)
                 hookSettingsDashboard(cl)
                 hookDevicePanelBind(cl)
                 hookUpdatePreferenceOrder(cl)
@@ -100,6 +104,44 @@ class XposedEntry : XposedModule() {
                 SoundConnectHandoverHook.onSoundConnectLoaded(this, cl)
             }
         }
+    }
+
+    private fun stopActiveSliceController() {
+        val prev = activeSliceController
+        activeSliceController = null
+        activeSliceFrag = null
+        sourceSliceAttached = false
+        if (prev != null) {
+            runCatching { HookHelper.callMethod(prev, "onStop") }
+        }
+    }
+
+    private fun hookSlicePreferenceGuard(cl: ClassLoader) {
+        runCatching {
+            val ctrlCls = Class.forName("com.android.settings.slices.SlicePreferenceController", true, cl)
+            val slicePrefCls = runCatching {
+                Class.forName("com.android.settings.slices.SlicePreference", true, cl)
+            }.getOrNull()
+            val targets = ctrlCls.declaredMethods.filter {
+                it.name == "onChanged" && !it.isBridge && !it.isSynthetic && it.parameterTypes.size == 1
+            }
+            if (targets.isEmpty()) {
+                xlog("hookSlicePreferenceGuard: no onChanged target found")
+                return
+            }
+            for (m in targets) runCatching {
+                m.isAccessible = true
+                hook(m).intercept { chain ->
+                    val ctrl = chain.thisObject
+                    if (ctrl != null && SliceControllerBridge.findBoundSlicePreference(ctrl, slicePrefCls) == null) {
+                        xlog("SlicePreferenceController.onChanged skipped: missing bound SlicePreference/SliceView")
+                        return@intercept HookGuard.nullSafe(chain)
+                    }
+                    chain.proceed()
+                }
+            }
+            xlog("hookSlicePreferenceGuard installed (${targets.size})")
+        }.onFailure { xlog("hookSlicePreferenceGuard failed: $it") }
     }
 
     /**
@@ -155,11 +197,11 @@ class XposedEntry : XposedModule() {
                 hook(destroyM).intercept { chain ->
                     chain.proceed()
                     runCatching {
-                        if (chain.thisObject === lastDetailFrag) {
+                        if (chain.thisObject === lastDetailFrag || chain.thisObject === activeSliceFrag) {
+                            stopActiveSliceController()
                             clearDetailWatch()
                             lastDetailFrag = null
                             settingsCtx = null
-                            sourceSliceAttached = false
                         }
                     }
                     HookGuard.nullSafe(chain)
@@ -307,21 +349,30 @@ class XposedEntry : XposedModule() {
         runCatching {
             val cfgCls = Class.forName("com.android.settings.bluetooth.BluetoothDetailsConfigurableFragment", true, cl)
             val devDetailsCls = runCatching { Class.forName(CLS_BT_DEVICE_DETAILS, true, cl) }.getOrNull()
-            val orderM = cfgCls.getDeclaredMethod("updatePreferenceOrder")
-            hook(orderM).intercept { chain ->
-                chain.proceed()
-                runCatching {
-                    val frag = chain.thisObject ?: return@runCatching
-                    if (isSonyDetailsFragment(devDetailsCls, frag)) {
-                        Handler(Looper.getMainLooper()).post {
-                            runCatching { showOfficialExtras(cl, frag) }
-                                .onFailure { xlog("updatePreferenceOrder extras err: $it") }
+            val targets = cfgCls.declaredMethods.filter {
+                it.name == "updatePreferenceOrder" || it.name == "constructLayout"
+            }
+            if (targets.isEmpty()) {
+                xlog("hookUpdatePreferenceOrder: no target methods found")
+                return
+            }
+            for (m in targets) runCatching {
+                m.isAccessible = true
+                hook(m).intercept { chain ->
+                    chain.proceed()
+                    runCatching {
+                        val frag = chain.thisObject ?: return@runCatching
+                        if (isSonyDetailsFragment(devDetailsCls, frag)) {
+                            Handler(Looper.getMainLooper()).post {
+                                runCatching { showOfficialExtras(cl, frag) }
+                                    .onFailure { xlog("${m.name} extras err: $it") }
+                            }
                         }
                     }
+                    HookGuard.nullSafe(chain)
                 }
-                HookGuard.nullSafe(chain)
             }
-            xlog("hookUpdatePreferenceOrder installed")
+            xlog("hookUpdatePreferenceOrder installed (${targets.joinToString { it.name }})")
         }.onFailure { xlog("hookUpdatePreferenceOrder failed: $it") }
     }
 
@@ -334,9 +385,10 @@ class XposedEntry : XposedModule() {
         val devAddr = detailDeviceAddress(frag)
         val devName = detailDeviceName(frag)
         val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
-        DeviceDetailsPanel.showAncRow = selfDrawPanel
 
-        if (!selfDrawPanel && !sourceSliceAttached) {
+        if (selfDrawPanel) {
+            stopActiveSliceController()
+        } else if (activeSliceFrag !== frag || !sourceSliceAttached) {
             val dev = detailDevice(frag)
             val synthGms = if (!devAddr.isNullOrEmpty()) {
                 Uri.parse(
@@ -352,9 +404,14 @@ class XposedEntry : XposedModule() {
                 }
             }
             if (targetUri != null) {
-                attachControlSlice(cl, ctx, screen, targetUri)
+                attachControlSlice(cl, ctx, frag, screen, cat, targetUri)
+            } else {
+                stopActiveSliceController()
             }
         }
+
+        val effectiveSelfDrawAnc = selfDrawPanel || !sourceSliceAttached
+        DeviceDetailsPanel.showAncRow = effectiveSelfDrawAnc
 
         applyControlSliceState(cl, ctx, frag)
         watchDetailState(cl, ctx, frag)
@@ -364,6 +421,9 @@ class XposedEntry : XposedModule() {
             showGroupsWithVisibleChild(cl, cat)
         }
         val hostView = HookHelper.callMethod(frag, "getView") as? View
+        if (hostView != null) {
+            fetchDcState(ctx)?.let { DeviceDetailsPanel.refreshAll(hostView.rootView, it) }
+        }
         hostView?.postDelayed({ normalizePanelRows(hostView) }, 1200L)
         repairListOrder(hostView)
         val ui = Handler(Looper.getMainLooper())
@@ -371,19 +431,24 @@ class XposedEntry : XposedModule() {
         ui.postDelayed({ repairListOrder(hostView) }, 1200L)
     }
 
+    private fun findPref(screen: Any, cat: Any?, key: String): Any? =
+        HookHelper.callMethod(screen, "findPreference", key)
+            ?: cat?.let { HookHelper.callMethod(it, "findPreference", key) }
+
     private fun applyControlSliceState(cl: ClassLoader, ctx: Context, frag: Any) {
         runCatching {
             val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
             val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
-            val hasSlice = !selfDrawPanel && (sourceSliceAttached || controlSliceUri(cl, ctx, detailDevice(frag)) != null)
             val st = fetchDcState(ctx)
             val connected = st?.connected == true
             val ready = st?.ready == true
             val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
 
-            val slicePref = HookHelper.callMethod(screen, "findPreference", KEY_SLICE_CONTROL)
-            val loadingPref = HookHelper.callMethod(screen, "findPreference", KEY_LOADING)
-            val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY)
+            val slicePref = findPref(screen, cat, KEY_SLICE_CONTROL)
+            val loadingPref = findPref(screen, cat, KEY_LOADING)
+            val panelPref = findPref(screen, cat, DeviceDetailsPanel.KEY)
+            val hasSlice = !selfDrawPanel && slicePref != null &&
+                (sourceSliceAttached || controlSliceUri(cl, ctx, detailDevice(frag)) != null)
 
             val showSlice = hasSlice && connected && ready
             val showLoading = hasSlice && (!connected || !ready)
@@ -395,9 +460,12 @@ class XposedEntry : XposedModule() {
                 panelPref to showPanel,
             )) {
                 if (pref == null) continue
-                if (visible && cat != null && HookHelper.callMethod(pref, "getParent") !== screen) {
-                    HookHelper.callMethod(cat, "removePreference", pref)
-                    HookHelper.callMethod(screen, "addPreference", pref)
+                if (visible) {
+                    val parent = HookHelper.callMethod(pref, "getParent")
+                    if (parent != null && parent !== screen) {
+                        HookHelper.callMethod(parent, "removePreference", pref)
+                        HookHelper.callMethod(screen, "addPreference", pref)
+                    }
                 }
                 HookHelper.callMethod(pref, "setVisible", visible)
             }
@@ -470,11 +538,11 @@ class XposedEntry : XposedModule() {
             for (key in listOf(KEY_SLICE_CONTROL, KEY_LOADING, DeviceDetailsPanel.KEY)) {
                 val pref = HookHelper.callMethod(screen, "findPreference", key) ?: continue
                 val parent = HookHelper.callMethod(pref, "getParent")
-                if (parent != null && parent !== screen) {
+                if (parent != null) {
                     HookHelper.callMethod(parent, "removePreference", pref)
-                    HookHelper.callMethod(screen, "addPreference", pref)
                 }
                 HookHelper.callMethod(pref, "setOrder", next++)
+                HookHelper.callMethod(screen, "addPreference", pref)
             }
         }
     }
@@ -565,17 +633,33 @@ class XposedEntry : XposedModule() {
         (items?.size ?: 0) > 0
     }.getOrDefault(false)
 
-    private fun attachControlSlice(cl: ClassLoader, ctx: Context, screen: Any, uri: Uri) {
+    private fun attachControlSlice(cl: ClassLoader, ctx: Context, frag: Any, screen: Any, cat: Any?, uri: Uri) {
         runCatching {
-            val ctrl = Class.forName("com.android.settings.slices.SlicePreferenceController", true, cl)
-                .getConstructor(Context::class.java, String::class.java)
-                .newInstance(ctx, KEY_SLICE_CONTROL)
-            HookHelper.callMethod(ctrl, "setSliceUri", uri)
-            HookHelper.callMethod(ctrl, "displayPreference", screen)
-            HookHelper.callMethod(ctrl, "onStart")
-            sourceSliceAttached = true
-            xlog("control slice attached: $uri")
-        }.onFailure { xlog("attachControlSlice failed: $it") }
+            stopActiveSliceController()
+            val ctrlCls = Class.forName("com.android.settings.slices.SlicePreferenceController", true, cl)
+            val slicePrefCls = Class.forName("com.android.settings.slices.SlicePreference", true, cl)
+            val ctrl = SliceControllerBridge.attachAndStart(
+                ctrlCls = ctrlCls,
+                slicePrefCls = slicePrefCls,
+                fallbackCtx = ctx,
+                screen = screen,
+                invisibleCat = cat,
+                key = KEY_SLICE_CONTROL,
+                uri = uri,
+            )
+            if (ctrl != null) {
+                activeSliceController = ctrl
+                activeSliceFrag = frag
+                sourceSliceAttached = true
+                xlog("control slice attached: $uri")
+            } else {
+                sourceSliceAttached = false
+                xlog("control slice skipped: unable to bind valid SlicePreference for $uri")
+            }
+        }.onFailure {
+            sourceSliceAttached = false
+            xlog("attachControlSlice failed: $it")
+        }
     }
 
     /**

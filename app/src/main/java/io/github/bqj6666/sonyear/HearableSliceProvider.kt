@@ -99,6 +99,7 @@ class HearableSliceProvider : SliceProvider() {
         private fun buildLocal(ctx: Context, sliceUri: Uri): Slice? {
             val address = sliceUri.getQueryParameter("address")
             val name = sliceUri.getQueryParameter("name")
+            SonyDeviceMatcher.loadPersisted(ctx)
             if (!SonyDeviceMatcher.isSony(address = address, name = name)) return null
 
             val labels = SonyAncModel.modeNames(ctx)
