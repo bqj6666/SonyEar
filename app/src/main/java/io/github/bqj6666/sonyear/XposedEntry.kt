@@ -63,12 +63,6 @@ class XposedEntry : XposedModule() {
     @Volatile private var cachedMetaAtMs: Long = 0L
     @Volatile private var metaObserver: ContentObserver? = null
     @Volatile private var metaObserverCtx: Context? = null
-    @Volatile private var wallpaperObserver: ContentObserver? = null
-    @Volatile private var wallpaperObserverCtx: Context? = null
-    @Volatile private var wallpaperSyncReceiver: BroadcastReceiver? = null
-    @Volatile private var wallpaperSyncReceiverCtx: Context? = null
-    private val wallpaperSyncing = java.util.concurrent.atomic.AtomicBoolean(false)
-    @Volatile private var lastWallpaperSyncAtMs: Long = 0L
     @Volatile private var activeAdvHeaderCtrl: WeakReference<Any>? = null
     @Volatile private var lastHeaderRefreshSig: String? = null
     private val persistedMetaStateByAddr = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
@@ -78,7 +72,6 @@ class XposedEntry : XposedModule() {
     @Volatile private var systemUiPingCtx: Context? = null
     @Volatile private var appOnCreateHooked = false
     @Volatile private var sysUiReadyHandled = false
-    @Volatile private var settingsWpHandled = false
 
     private fun xlog(msg: String) {
         Log.d(TAG, msg)
@@ -117,8 +110,6 @@ class XposedEntry : XposedModule() {
         cancelPendingDetailRunnables()
         clearDetailWatch()
         clearMetaObserver()
-        clearWallpaperObserver()
-        clearWallpaperSyncReceiver()
         clearSystemUiPingReceiver()
         origChildVisByRow.clear()
         persistedMetaStateByAddr.clear()
@@ -130,7 +121,6 @@ class XposedEntry : XposedModule() {
         metaHooksInstalled = false
         appOnCreateHooked = false
         sysUiReadyHandled = false
-        settingsWpHandled = false
         cachedMetaSnapshot = null
         cachedMetaAtMs = 0L
         activeAdvHeaderCtrl = null
@@ -182,15 +172,13 @@ class XposedEntry : XposedModule() {
                 hookDevicePanelBind(cl)
                 hookUpdatePreferenceOrder(cl)
                 hookDetailProfileVisibility(cl)
-                hookApplicationOnCreate(isSystemUi = false)
-                currentApplicationContext()?.let { onSettingsReady(it) }
             }
             name.startsWith(HookIpc.SYSTEM_UI) -> {
                 if (name == HookIpc.SYSTEM_UI) runCatching { hookSliceManager() }
                 hookPersistableUriBypass()
                 hookBluetoothDeviceMetadata(isSystemUi = true)
                 hookDeviceSettingsMetadata(cl, isSystemUi = true)
-                hookApplicationOnCreate(isSystemUi = true)
+                hookApplicationOnCreate()
                 currentApplicationContext()?.let { onSystemUiReady(it) }
             }
             name.startsWith(HookIpc.GMS) -> {
@@ -202,7 +190,7 @@ class XposedEntry : XposedModule() {
         }
     }
 
-    private fun hookApplicationOnCreate(isSystemUi: Boolean) {
+    private fun hookApplicationOnCreate() {
         if (appOnCreateHooked) return
         runCatching {
             val m = android.app.Application::class.java.getDeclaredMethod("onCreate")
@@ -210,92 +198,20 @@ class XposedEntry : XposedModule() {
                 val res = chain.proceed()
                 val app = chain.thisObject as? Context
                 if (app != null) {
-                    if (isSystemUi) onSystemUiReady(app) else onSettingsReady(app)
+                    onSystemUiReady(app)
                 }
                 res
             }
             appOnCreateHooked = true
-        }.onFailure { xlog("hookApplicationOnCreate failed (systemUi=$isSystemUi): $it") }
+        }.onFailure { xlog("hookApplicationOnCreate failed (systemUi=true): $it") }
     }
 
     private fun onSystemUiReady(ctx: Context) {
         if (sysUiReadyHandled) return
         sysUiReadyHandled = true
         val appCtx = ctx.applicationContext ?: ctx
-        registerWallpaperSyncReceiver(appCtx)
-        ensurePrivilegedWallpaperObserver(appCtx, isSystemUi = true)
         registerSystemUiPingReceiver(appCtx)
-        triggerInitialWallpaperSync(appCtx, isSystemUi = true)
-        xlog("SystemUI host ready (observers, wp-receiver & ping installed)")
-    }
-
-    private fun onSettingsReady(ctx: Context) {
-        if (settingsWpHandled) return
-        settingsWpHandled = true
-        val appCtx = ctx.applicationContext ?: ctx
-        ensurePrivilegedWallpaperObserver(appCtx, isSystemUi = false)
-        triggerInitialWallpaperSync(appCtx, isSystemUi = false)
-    }
-
-    private fun triggerInitialWallpaperSync(appCtx: Context, isSystemUi: Boolean) {
-        triggerWallpaperSync(appCtx, isSystemUi, ignoreThrottle = true)
-    }
-
-    private fun triggerWallpaperSync(appCtx: Context, isSystemUi: Boolean, ignoreThrottle: Boolean) {
-        val now = android.os.SystemClock.elapsedRealtime()
-        if (!ignoreThrottle && lastWallpaperSyncAtMs > 0L && now >= lastWallpaperSyncAtMs &&
-            (now - lastWallpaperSyncAtMs) < 1500L
-        ) {
-            return
-        }
-        if (!wallpaperSyncing.compareAndSet(false, true)) return
-        lastWallpaperSyncAtMs = now
-        Thread({
-            try {
-                syncStaticWallpaperFromPrivilegedHost(appCtx, isSystemUi)
-            } catch (t: Throwable) {
-                xlog("wallpaper sync failed (systemUi=$isSystemUi): $t")
-            } finally {
-                wallpaperSyncing.set(false)
-            }
-        }, if (isSystemUi) "SonyEar-SysUiWpSync" else "SonyEar-SetWpSync").apply { isDaemon = true }.start()
-    }
-
-    private fun registerWallpaperSyncReceiver(appCtx: Context) {
-        if (wallpaperSyncReceiver != null) return
-        val rcv = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent?) {
-                val action = intent?.action ?: return
-                ensurePrivilegedWallpaperObserver(appCtx, isSystemUi = true)
-                val ignoreThrottle = action == AppBackground.ACTION_REQUEST_WALLPAPER_SYNC ||
-                    action == Intent.ACTION_USER_UNLOCKED
-                triggerWallpaperSync(appCtx, isSystemUi = true, ignoreThrottle = ignoreThrottle)
-            }
-        }
-        val filter = IntentFilter().apply {
-            addAction(AppBackground.ACTION_REQUEST_WALLPAPER_SYNC)
-            addAction(Intent.ACTION_USER_UNLOCKED)
-            addAction(Intent.ACTION_WALLPAPER_CHANGED)
-        }
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 33) {
-                appCtx.registerReceiver(rcv, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                @Suppress("UnspecifiedRegisterReceiverFlag")
-                appCtx.registerReceiver(rcv, filter)
-            }
-            wallpaperSyncReceiver = rcv
-            wallpaperSyncReceiverCtx = appCtx
-            xlog("wallpaper sync receiver registered (SystemUI)")
-        }.onFailure { xlog("registerWallpaperSyncReceiver failed: $it") }
-    }
-
-    private fun clearWallpaperSyncReceiver() {
-        wallpaperSyncReceiver?.let { rcv ->
-            runCatching { wallpaperSyncReceiverCtx?.unregisterReceiver(rcv) }
-        }
-        wallpaperSyncReceiver = null
-        wallpaperSyncReceiverCtx = null
+        xlog("SystemUI host ready (ping installed)")
     }
 
     private fun registerSystemUiPingReceiver(appCtx: Context) {
@@ -384,295 +300,6 @@ class XposedEntry : XposedModule() {
         metaObserverCtx = null
     }
 
-    private fun clearWallpaperObserver() {
-        wallpaperObserver?.let { obs ->
-            runCatching { wallpaperObserverCtx?.contentResolver?.unregisterContentObserver(obs) }
-        }
-        wallpaperObserver = null
-        wallpaperObserverCtx = null
-    }
-
-    private fun ensurePrivilegedWallpaperObserver(ctx: Context, isSystemUi: Boolean) {
-        if (wallpaperObserver != null) return
-        val appCtx = ctx.applicationContext ?: ctx
-        val obs = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (lastWallpaperSyncAtMs > 0L && now >= lastWallpaperSyncAtMs && (now - lastWallpaperSyncAtMs) < 1500L) {
-                    return
-                }
-                if (!wallpaperSyncing.compareAndSet(false, true)) return
-                lastWallpaperSyncAtMs = now
-                Thread({
-                    try {
-                        syncStaticWallpaperFromPrivilegedHost(appCtx, isSystemUi)
-                    } catch (t: Throwable) {
-                        xlog("privileged wallpaper sync failed (systemUi=$isSystemUi): $t")
-                    } finally {
-                        wallpaperSyncing.set(false)
-                    }
-                }, if (isSystemUi) "SonyEar-SysUiWpSync" else "SonyEar-SetWpSync").apply { isDaemon = true }.start()
-            }
-        }
-        runCatching {
-            appCtx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.WALLPAPER_SYNC_URI), false, obs)
-            wallpaperObserver = obs
-            wallpaperObserverCtx = appCtx
-            xlog("wallpaper observer installed (systemUi=$isSystemUi)")
-        }
-    }
-
-    private fun syncStaticWallpaperFromPrivilegedHost(appCtx: Context, isSystemUi: Boolean) {
-        val bgMode = runCatching {
-            appCtx.contentResolver.query(
-                Uri.parse("content://${PrefsProvider.AUTHORITY}/bg_mode"),
-                null, null, null, null,
-            )?.use { cur ->
-                if (cur.moveToFirst()) cur.getInt(cur.getColumnIndexOrThrow("_value")) else -1
-            } ?: -1
-        }.getOrDefault(-1)
-        if (bgMode != AppBackground.MODE_WALLPAPER) return
-
-        val wm = runCatching { android.app.WallpaperManager.getInstance(appCtx) }.getOrNull() ?: return
-        val isLive = wm.wallpaperInfo != null
-        val wpId = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
-        val cacheUri = Uri.parse(PrefsProvider.WALLPAPER_CACHE_URI)
-
-        if (isLive) {
-            if (!isSystemUi) return
-            val wroteLive = writeLiveWallpaperSnapshot(appCtx, cacheUri)
-            if (!wroteLive) {
-                xlog("live wallpaper snapshot capture returned empty/failed (systemUi=true)")
-                return
-            }
-            val commitUri = Uri.parse(PrefsProvider.WALLPAPER_COMMIT_URI).buildUpon()
-                .appendQueryParameter("wpId", wpId.toString())
-                .appendQueryParameter("live", "1")
-                .build()
-            runCatching {
-                appCtx.contentResolver.query(commitUri, null, null, null, null)?.close()
-            }.onFailure { xlog("live wallpaper commit failed: $it") }
-            xlog("pushed live wallpaper snapshot (systemUi=true wpId=$wpId)")
-            return
-        }
-
-        val wrote = runCatching {
-            val userId = android.os.Process.myUid() / 100000
-            val pfd = runCatching { wm.getWallpaperFile(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrNull()
-                ?: runCatching {
-                    val m = wm.javaClass.getMethod(
-                        "getWallpaperFile",
-                        Int::class.javaPrimitiveType,
-                        Int::class.javaPrimitiveType,
-                        Boolean::class.javaPrimitiveType,
-                    )
-                    m.invoke(wm, android.app.WallpaperManager.FLAG_SYSTEM, userId, false) as? android.os.ParcelFileDescriptor
-                }.getOrNull()
-            if (pfd != null) {
-                copyPfdToUri(appCtx, pfd, cacheUri)
-            } else {
-                var copiedFromFile = false
-                if (!isSystemUi) {
-                    for (path in AppBackground.rootWallpaperCandidatePaths(userId)) {
-                        val f = java.io.File(path)
-                        if (f.isFile && f.canRead() && AppBackground.isValidExternalWallpaperSize(f.length())) {
-                            copiedFromFile = copyStreamToUri(appCtx, f.inputStream(), cacheUri)
-                            if (copiedFromFile) break
-                        }
-                    }
-                }
-                if (copiedFromFile) {
-                    true
-                } else {
-                    val d = runCatching { wm.drawable ?: wm.peekDrawable() }.getOrNull()
-                        ?: if (wpId <= 0) runCatching { wm.builtInDrawable }.getOrNull() else null
-                    if (d != null) drawableToJpegUri(appCtx, d, cacheUri) else false
-                }
-            }
-        }.onFailure {
-            xlog("static wallpaper read failed (systemUi=$isSystemUi wpId=$wpId): $it")
-        }.getOrDefault(false)
-
-        if (!wrote) {
-            xlog("static wallpaper snapshot unavailable (systemUi=$isSystemUi wpId=$wpId)")
-            return
-        }
-        val commitUri = Uri.parse(PrefsProvider.WALLPAPER_COMMIT_URI).buildUpon()
-            .appendQueryParameter("wpId", wpId.toString())
-            .appendQueryParameter("live", "0")
-            .build()
-        runCatching {
-            appCtx.contentResolver.query(commitUri, null, null, null, null)?.close()
-        }.onFailure { xlog("static wallpaper commit failed: $it") }
-        xlog("pushed static wallpaper snapshot (systemUi=$isSystemUi wpId=$wpId)")
-    }
-
-    private fun copyPfdToUri(ctx: Context, pfd: android.os.ParcelFileDescriptor, dst: Uri): Boolean =
-        copyStreamToUri(ctx, android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd), dst)
-
-    private fun copyStreamToUri(ctx: Context, inputStream: java.io.InputStream, dst: Uri): Boolean =
-        inputStream.use { input ->
-            ctx.contentResolver.openOutputStream(dst, "wt")?.use { out ->
-                val buf = ByteArray(8192)
-                var total = 0L
-                while (true) {
-                    val n = input.read(buf)
-                    if (n <= 0) break
-                    total += n
-                    if (total > AppBackground.MAX_EXTERNAL_WALLPAPER_BYTES) return@use false
-                    out.write(buf, 0, n)
-                }
-                out.flush()
-                total > 0L
-            } ?: false
-        }
-
-    private fun drawableToJpegUri(
-        ctx: Context,
-        drawable: android.graphics.drawable.Drawable,
-        dst: Uri,
-        maxDim: Int = 1920,
-    ): Boolean {
-        var owns = false
-        val bmp: android.graphics.Bitmap = if (drawable is android.graphics.drawable.BitmapDrawable &&
-            drawable.bitmap != null && !drawable.bitmap.isRecycled
-        ) {
-            val raw = drawable.bitmap
-            val isHw = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                raw.config == android.graphics.Bitmap.Config.HARDWARE
-            val soft = if (isHw) {
-                runCatching { raw.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return false
-            } else {
-                raw
-            }
-            if (soft !== raw) owns = true
-            val curMax = maxOf(soft.width, soft.height)
-            if (curMax > maxDim) {
-                val r = maxDim.toFloat() / curMax.toFloat()
-                val scaled = android.graphics.Bitmap.createScaledBitmap(
-                    soft,
-                    Math.max(1, Math.round(soft.width * r)),
-                    Math.max(1, Math.round(soft.height * r)),
-                    true,
-                )
-                if (owns && scaled !== soft) runCatching { soft.recycle() }
-                owns = scaled !== raw
-                scaled
-            } else {
-                soft
-            }
-        } else {
-            val w = if (drawable.intrinsicWidth > 0) drawable.intrinsicWidth else maxDim
-            val h = if (drawable.intrinsicHeight > 0) drawable.intrinsicHeight else maxDim
-            val curMax = maxOf(w, h)
-            val r = if (curMax > maxDim) maxDim.toFloat() / curMax.toFloat() else 1f
-            val dstW = Math.max(1, Math.round(w * r))
-            val dstH = Math.max(1, Math.round(h * r))
-            val out = android.graphics.Bitmap.createBitmap(dstW, dstH, android.graphics.Bitmap.Config.ARGB_8888)
-            val canvas = android.graphics.Canvas(out)
-            drawable.setBounds(0, 0, dstW, dstH)
-            drawable.draw(canvas)
-            owns = true
-            out
-        }
-        return try {
-            ctx.contentResolver.openOutputStream(dst, "wt")?.use { out ->
-                val ok = bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-                out.flush()
-                ok
-            } ?: false
-        } finally {
-            if (owns) runCatching { bmp.recycle() }
-        }
-    }
-
-    private fun writeLiveWallpaperSnapshot(appCtx: Context, dst: Uri): Boolean {
-        val shot = captureLiveWallpaperBitmap(appCtx) ?: return false
-        return try {
-            appCtx.contentResolver.openOutputStream(dst, "wt")?.use { out ->
-                val ok = shot.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, out)
-                out.flush()
-                ok
-            } ?: false
-        } finally {
-            runCatching { shot.recycle() }
-        }
-    }
-
-    private fun captureLiveWallpaperBitmap(appCtx: Context): android.graphics.Bitmap? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        var mirror: android.view.SurfaceControl? = null
-        var holder: android.view.SurfaceControl? = null
-        var rawShot: android.graphics.Bitmap? = null
-        return try {
-            val wmgCls = Class.forName("android.view.WindowManagerGlobal")
-            val wmg = wmgCls.getMethod("getInstance").invoke(null) ?: return null
-            val displayId = runCatching {
-                @Suppress("DEPRECATION")
-                appCtx.display?.displayId ?: 0
-            }.getOrDefault(0)
-            mirror = wmgCls.getMethod("mirrorWallpaperSurface", Int::class.javaPrimitiveType)
-                .invoke(wmg, displayId) as? android.view.SurfaceControl ?: return null
-            holder = android.view.SurfaceControl.Builder().setName("SonyEarWpCapture").build()
-            val tx = android.view.SurfaceControl.Transaction()
-                .reparent(mirror, holder)
-                .setLayer(mirror, 0)
-            try {
-                android.view.SurfaceControl.Transaction::class.java
-                    .getMethod("apply", Boolean::class.javaPrimitiveType)
-                    .invoke(tx, true)
-            } catch (_: ReflectiveOperationException) {
-                tx.apply()
-            }
-            Thread.sleep(150L)
-
-            val dm = appCtx.resources.displayMetrics
-            val w = dm.widthPixels.coerceAtLeast(1)
-            val h = dm.heightPixels.coerceAtLeast(1)
-            val scale = minOf(1f, 720f / maxOf(w, h).toFloat())
-            val rect = android.graphics.Rect(0, 0, w, h)
-            val scCls = runCatching { Class.forName("android.window.ScreenCaptureInternal") }
-                .getOrElse { Class.forName("android.window.ScreenCapture") }
-            val captureMethod = scCls.getMethod(
-                "captureLayers",
-                android.view.SurfaceControl::class.java,
-                android.graphics.Rect::class.java,
-                Float::class.javaPrimitiveType,
-            )
-            val buffer = captureMethod.invoke(null, holder, rect, scale) ?: return null
-            rawShot = buffer.javaClass.getMethod("asBitmap").invoke(buffer) as? android.graphics.Bitmap
-                ?: return null
-            val soft = rawShot.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return null
-            val grid = 16
-            val samples = IntArray(grid * grid)
-            val maxX = (soft.width - 1).coerceAtLeast(0)
-            val maxY = (soft.height - 1).coerceAtLeast(0)
-            var idx = 0
-            for (gy in 0 until grid) {
-                val py = if (grid > 1) gy * maxY / (grid - 1) else 0
-                for (gx in 0 until grid) {
-                    val px = if (grid > 1) gx * maxX / (grid - 1) else 0
-                    samples[idx++] = soft.getPixel(px, py)
-                }
-            }
-            if (!AppBackground.isSnapshotMeaningful(samples)) {
-                soft.recycle()
-                return null
-            }
-            soft
-        } catch (t: Throwable) {
-            xlog("captureLiveWallpaperBitmap failed: $t")
-            null
-        } finally {
-            runCatching { rawShot?.recycle() }
-            if (holder != null) {
-                runCatching { android.view.SurfaceControl.Transaction().reparent(holder, null).apply() }
-            }
-            runCatching { mirror?.release() }
-            runCatching { holder?.release() }
-        }
-    }
-
     private fun getCachedMetaSnapshot(ctx: Context): BluetoothMetadataBridge.DeviceMetaSnapshot? {
         val now = android.os.SystemClock.elapsedRealtime()
         val cur = cachedMetaSnapshot
@@ -734,7 +361,7 @@ class XposedEntry : XposedModule() {
                     val dev = chain.thisObject as? BluetoothDevice ?: return@intercept original
                     val ctx = settingsCtx ?: currentApplicationContext() ?: return@intercept original
                     ensureMetaObserver(ctx)
-                    if (isSystemUi && wallpaperObserver == null) onSystemUiReady(ctx)
+                    if (isSystemUi && systemUiPingReceiver == null) onSystemUiReady(ctx)
                     val addr = runCatching { dev.address }.getOrNull()
                     val name = runCatching { dev.name }.getOrNull()
                     val snap = getCachedMetaSnapshot(ctx)

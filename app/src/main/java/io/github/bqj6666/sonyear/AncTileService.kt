@@ -1,8 +1,11 @@
 package io.github.bqj6666.sonyear
 
+import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.Icon
+import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
@@ -20,7 +23,7 @@ class AncTileService : TileService() {
         super.onClick()
         SonyEngineManager.ensureStarted(applicationContext)
         if (!SonyEngineManager.isConnected() || AncBridge.getAncStatus() != AncBridge.STATUS_SUPPORTED) {
-            updateTile()
+            openApp()
             return
         }
         val next = SonyAncModel.nextCycleMode(AncBridge.getCurrentMode())
@@ -28,17 +31,37 @@ class AncTileService : TileService() {
         updateTile()
     }
 
+    private fun openApp() {
+        runCatching {
+            val i = Intent(this, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (Build.VERSION.SDK_INT >= 34) {
+                startActivityAndCollapse(
+                    PendingIntent.getActivity(
+                        this,
+                        0,
+                        i,
+                        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(i)
+            }
+        }
+    }
+
     private fun updateTile() {
         val tile = qsTile ?: return
         val connected = SonyEngineManager.isConnected()
         val supported = AncBridge.getAncStatus() == AncBridge.STATUS_SUPPORTED
         if (!connected || !supported) {
-            tile.state = Tile.STATE_UNAVAILABLE
+            tile.state = Tile.STATE_INACTIVE
             tile.label = Lang.t(this, "降噪控制", "降噪控制", "Noise Control")
             tile.subtitle = if (!connected) {
-                Lang.t(this, "未连接", "未連線", "Disconnected")
+                Lang.t(this, "未连接 · 点按打开应用", "未連線 · 點按開啟應用", "Not connected · Tap to open")
             } else {
-                Lang.t(this, "不支持", "不支援", "Unsupported")
+                Lang.t(this, "不支持 · 点按打开", "不支援 · 點按開啟", "Unsupported · Tap to open")
             }
             tile.icon = Icon.createWithResource(this, R.drawable.ic_anc_off)
             tile.updateTile()

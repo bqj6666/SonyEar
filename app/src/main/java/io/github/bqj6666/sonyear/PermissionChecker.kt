@@ -83,6 +83,35 @@ object PermissionChecker {
             )
         )
 
+        val rootOk = RootShell.isAvailable()
+        list.add(
+            Item(
+                Lang.t(ctx, "Root 增强（可选）", "Root 增強（可選）", "Root access (optional)"),
+                rootOk,
+                when {
+                    rootOk -> Lang.t(
+                        ctx,
+                        "已授权（系统壁纸同步、调试日志）",
+                        "已授權（系統桌布同步、除錯日誌）",
+                        "Granted (system wallpaper sync, debug logs)",
+                    )
+                    RootShell.sawBinaryLastProbe() || EnvProbe.isRooted() -> Lang.t(
+                        ctx,
+                        "未获授权，请在 Root 管理器授权后点击重测",
+                        "未獲授權，請在 Root 管理器授權後點擊重測",
+                        "Not authorized — grant in root manager, then tap to recheck",
+                    )
+                    else -> Lang.t(
+                        ctx,
+                        "未检测到（可选，用于系统壁纸同步与调试日志）",
+                        "未偵測到（可選，用於系統桌布同步與除錯日誌）",
+                        "Not detected (optional: system wallpaper sync & debug logs)",
+                    )
+                },
+                ACTION_ROOT_RECHECK, 0, false,
+            )
+        )
+
         return list
     }
 

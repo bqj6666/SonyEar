@@ -10,10 +10,23 @@ class NotifActionReceiver : BroadcastReceiver() {
             DeviceNotif.ACTION_ANC -> {
                 val mode = intent.getIntExtra(DeviceNotif.EXTRA_MODE, -1)
                 if (!SonyAncModel.isValidMode(mode)) return
+                runCatching {
+                    context.startService(
+                        Intent(context, HeadsetDetectService::class.java)
+                            .setAction(HeadsetDetectService.ACTION_MANUAL_CONTROL)
+                    )
+                }
                 SonyEngineManager.ensureStarted(context)
+                AncBridge.bind(context)
                 AncBridge.setAncMode(mode, "notif")
             }
             ACTION_TOGGLE_CONN_QUALITY -> {
+                runCatching {
+                    context.startService(
+                        Intent(context, HeadsetDetectService::class.java)
+                            .setAction(HeadsetDetectService.ACTION_MANUAL_CONTROL)
+                    )
+                }
                 SonyEngineManager.ensureStarted(context)
                 val s = SonyEngineManager.state.value
                 if (s.connectedDevice == null || !s.capabilitiesKnown ||

@@ -2,7 +2,6 @@ package io.github.bqj6666.sonyear
 
 import android.Manifest
 import android.app.Activity
-import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -536,27 +535,23 @@ class OnboardingActivity : BaseActivity() {
         rows.add(rowBatt)
 
         val swHide = m3Switch()
-        swHide.isChecked = sp().getBoolean("hide_recents", false)
+        swHide.isChecked = KeepAlive.isBgHideEnabled(this)
         rows.add(
             M3Ui.listRow(
                 this, pal, R.drawable.ic_visibility_off,
                 Lang.t(this, "后台隐藏", "背景隱藏", "Hide in recents"),
                 Lang.t(
                     this,
-                    "在最近任务中隐藏卡片",
-                    "在最近任務中隱藏卡片",
-                    "Exclude task from Recents",
+                    "切到后台时隐藏任务卡片",
+                    "切到背景時隱藏任務卡片",
+                    "Hide from recents when leaving",
                 ),
                 swHide,
                 null,
             )
         )
         swHide.setOnCheckedChangeListener { _, checked ->
-            sp().edit().putBoolean("hide_recents", checked).apply()
-            runCatching {
-                val am = getSystemService(ActivityManager::class.java)
-                am?.appTasks?.firstOrNull()?.setExcludeFromRecents(checked)
-            }
+            KeepAlive.setBgHideEnabled(this, checked)
         }
 
         return buildPage(

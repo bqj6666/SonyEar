@@ -1,7 +1,6 @@
 package io.github.bqj6666.sonyear
 
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.Application
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -153,11 +152,10 @@ class MainActivity : BaseFragmentActivity() {
         SonyEngineManager.ensureStarted(this)
         installVisibilityTracking(application)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
-        curTab = savedInstanceState?.getInt(KEY_TAB, 1) ?: intent?.getIntExtra(KEY_TAB, 1) ?: 1
+        if (savedInstanceState != null) curTab = savedInstanceState.getInt(KEY_TAB, 1)
 
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
         appliedScale = ThemeUtil.clampUiScale(sp.getFloat("ui_scale", ThemeUtil.DEFAULT_UI_SCALE))
-        applyHideRecents(sp.getBoolean("hide_recents", false))
 
         val pal = ThemeUtil.Palette(this)
 
@@ -274,7 +272,6 @@ class MainActivity : BaseFragmentActivity() {
             recreateSmooth()
             return
         }
-        applyHideRecents(sp.getBoolean("hide_recents", false))
         val filter = IntentFilter(SonyEngineManager.ACTION_STATE_UPDATED)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(stateReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -290,13 +287,6 @@ class MainActivity : BaseFragmentActivity() {
     override fun onPause() {
         runCatching { unregisterReceiver(stateReceiver) }
         super.onPause()
-    }
-
-    private fun applyHideRecents(hide: Boolean) {
-        runCatching {
-            val am = getSystemService(ActivityManager::class.java)
-            am?.appTasks?.firstOrNull()?.setExcludeFromRecents(hide)
-        }
     }
 
     private fun recoverMonitoring() {
@@ -929,12 +919,6 @@ class MainActivity : BaseFragmentActivity() {
         floatNavBlur?.pulseRefresh(550L)
     }
 
-    override fun buildRelaunchIntent(): Intent =
-        super.buildRelaunchIntent().apply {
-            removeExtra("open_drawer")
-            putExtra(KEY_TAB, curTab)
-        }
-
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt(KEY_TAB, curTab)
@@ -959,10 +943,10 @@ class MainActivity : BaseFragmentActivity() {
         if (!userLeftHint) return
         userLeftHint = false
         if (visibleActivityCount > 1) return
-        if (!getSharedPreferences("cfg", Context.MODE_PRIVATE).getBoolean("hide_recents", false)) return
+        if (!KeepAlive.isBgHideEnabled(this)) return
         window.decorView.postDelayed({
             if (visibleActivityCount == 0 && !isFinishing && !isChangingConfigurations) {
-                applyHideRecents(true)
+                finishAndRemoveTask()
             }
         }, HIDE_RECENTS_RECHECK_MS)
     }

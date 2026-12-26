@@ -25,9 +25,14 @@ class BootReceiver : BroadcastReceiver() {
         when (action) {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                KeepAlive.wake(context)
-                runCatching { context.startService(Intent(context, HeadsetDetectService::class.java)) }
-                KeepAlive.ensure(context)
+                val serviceStarted = runCatching {
+                    context.startService(Intent(context, HeadsetDetectService::class.java)) != null
+                }.onFailure {
+                    AppLog.w(TAG, "start HeadsetDetectService failed on $action: $it")
+                }.getOrDefault(false)
+                if (serviceStarted) {
+                    KeepAlive.wake(context)
+                }
             }
             BluetoothDevice.ACTION_ACL_CONNECTED,
             BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
@@ -38,8 +43,7 @@ class BootReceiver : BroadcastReceiver() {
                 val address = device?.address ?: intent.getStringExtra("android.bluetooth.device.extra.ADDRESS")
                 val remoteName = device?.let { runCatching { it.name }.getOrNull() }
                 val name = if (action == BluetoothDevice.ACTION_ACL_CONNECTED) {
-                    remoteName
-                        ?: bondedNameFor(context, address)
+                    resolveAclName(remoteName, address) { target -> bondedNameFor(context, target) }
                         ?: intent.getStringExtra(BluetoothDevice.EXTRA_NAME)
                 } else {
                     remoteName ?: intent.getStringExtra(BluetoothDevice.EXTRA_NAME)
@@ -51,16 +55,19 @@ class BootReceiver : BroadcastReceiver() {
                 if (address != null || !name.isNullOrBlank()) {
                     SonyDeviceMatcher.remember(context, address, name)
                 }
-                val serviceIntent = Intent(context, HeadsetDetectService::class.java)
-                    .setAction(HeadsetDetectService.ACTION_CONNECTION)
+                val serviceIntent = Intent(context, HeadsetDetectService::class.java).apply {
+                    this.action = HeadsetDetectService.ACTION_CONNECTION
+                }
                 val serviceStarted = runCatching { context.startService(serviceIntent) != null }
                     .onFailure { AppLog.w(TAG, "start HeadsetDetectService failed on $action: $it") }
                     .getOrDefault(false)
                 if (serviceStarted) {
                     KeepAlive.wake(context)
                 }
-                AncBridge.bind(context)
-                PopupGate.tryShowConnectedDeferred(context, address, name, serviceStarted = serviceStarted)
+                runCatching {
+                    AncBridge.bind(context)
+                    PopupGate.tryShowConnectedDeferred(context, address, name, serviceStarted = serviceStarted)
+                }
             }
         }
     }
@@ -77,6 +84,16 @@ class BootReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "SonyEar/BootReceiver"
+
+        internal fun resolveAclName(
+            deviceName: String?,
+            address: String?,
+            bondedName: (String) -> String?,
+        ): String? {
+            if (deviceName != null) return deviceName
+            if (address == null) return null
+            return try { bondedName(address) } catch (_: SecurityException) { null }
+        }
 
         internal fun acceptsConnection(action: String?, state: Int, isSony: Boolean): Boolean {
             if (!isSony) return false

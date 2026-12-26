@@ -53,6 +53,7 @@ class HeadsetDetectService : Service() {
         override fun run() {
             if (stopping) return
             pollConnected()
+            if (stopping) return
             handler.postDelayed(this, POLL_MS)
         }
     }
@@ -70,26 +71,40 @@ class HeadsetDetectService : Service() {
         createdAt = SystemClock.elapsedRealtime()
         anyProxyBound = false
         RUNNING = true
+        AppLog.init(this)
         SonyEngineManager.ensureStarted(this)
+        AncBridge.bind(this)
+        SonyDeviceMatcher.loadPersisted(this)
+        runCatching { KeepAlive.ensure(this) }
         registerReceivers()
         bindProfiles()
-        handler.post(pollTask)
-        KeepAlive.ensure(this)
         Log.i(TAG, "HeadsetDetectService created")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         lastStartId = startId
+        val manual = intent?.action == ACTION_MANUAL_CONTROL
+        if (manual && KeepAlive.enabled(this)) KeepAlive.wake(this)
+        val monitoring = KeepAlive.shouldRecover(this)
+        if (!monitoring && !manual) {
+            AliveReceiver.cancel(this)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         stopping = false
         RUNNING = true
-        if (intent?.action == ACTION_CONNECTION || intent?.action == ACTION_MANUAL_CONTROL) {
-            idleTimeout = HeadsetIdleTimeout(SystemClock.elapsedRealtime())
-            if (KeepAlive.enabled(this)) {
-                KeepAlive.wake(this)
-            }
+        idleTimeout = HeadsetIdleTimeout(SystemClock.elapsedRealtime())
+        updateIdle(false)
+        if (intent?.action == ACTION_CONNECTION) pollConnected()
+        if (stopping) return START_NOT_STICKY
+        handler.removeCallbacks(pollTask)
+        handler.postDelayed(pollTask, POLL_MS)
+        if (monitoring) {
+            AliveReceiver.scheduleNext(this)
+        } else {
+            AliveReceiver.cancel(this)
         }
-        scheduleImmediatePoll()
-        return START_STICKY
+        return if (monitoring) START_STICKY else START_NOT_STICKY
     }
 
     private fun scheduleImmediatePoll() {
@@ -103,6 +118,9 @@ class HeadsetDetectService : Service() {
     override fun onDestroy() {
         stopping = true
         RUNNING = false
+        if (!KeepAlive.enabled(this)) {
+            AliveReceiver.cancel(this)
+        }
         handler.removeCallbacksAndMessages(null)
         if (registered && receiver != null) {
             runCatching { unregisterReceiver(receiver) }
@@ -114,12 +132,12 @@ class HeadsetDetectService : Service() {
         if (Build.VERSION.SDK_INT >= 33) {
             leAudioProxy?.let { runCatching { adapter?.closeProfileProxy(BluetoothProfile.LE_AUDIO, it) } }
         }
+        if (sSharedA2dp === a2dpProxy) sSharedA2dp = null
+        if (sSharedHeadset === headsetProxy) sSharedHeadset = null
+        if (sSharedLeAudio === leAudioProxy) sSharedLeAudio = null
         a2dpProxy = null
         headsetProxy = null
         leAudioProxy = null
-        sSharedA2dp = null
-        sSharedHeadset = null
-        sSharedLeAudio = null
         super.onDestroy()
     }
 
@@ -135,6 +153,10 @@ class HeadsetDetectService : Service() {
         if (!hasBtPermission()) return
         val listener = object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                if (stopping) {
+                    runCatching { adapter()?.closeProfileProxy(profile, proxy) }
+                    return
+                }
                 anyProxyBound = true
                 when (profile) {
                     BluetoothProfile.A2DP -> {
@@ -150,22 +172,23 @@ class HeadsetDetectService : Service() {
                         sSharedLeAudio = proxy
                     }
                 }
-                handler.post { pollConnected() }
+                scheduleImmediatePoll()
             }
 
             override fun onServiceDisconnected(profile: Int) {
+                if (stopping) return
                 when (profile) {
                     BluetoothProfile.A2DP -> {
+                        if (sSharedA2dp === a2dpProxy) sSharedA2dp = null
                         a2dpProxy = null
-                        sSharedA2dp = null
                     }
                     BluetoothProfile.HEADSET -> {
+                        if (sSharedHeadset === headsetProxy) sSharedHeadset = null
                         headsetProxy = null
-                        sSharedHeadset = null
                     }
                     BluetoothProfile.LE_AUDIO -> {
+                        if (sSharedLeAudio === leAudioProxy) sSharedLeAudio = null
                         leAudioProxy = null
-                        sSharedLeAudio = null
                     }
                 }
             }
@@ -213,6 +236,11 @@ class HeadsetDetectService : Service() {
             updateIdle(false)
             return
         }
+        val bt = adapter()
+        if (bt == null || !bt.isEnabled) {
+            updateIdle(false)
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         val connectedSony = collectConnectedSonyDevices()
         val connectedAddrs = connectedSony.map { it.address.uppercase() }.toSet()
@@ -220,6 +248,7 @@ class HeadsetDetectService : Service() {
         if (connectedSony.isEmpty()) {
             if (!anyProxyBound && now - createdAt < PROXY_GRACE_MS) {
                 Log.d(TAG, "waiting for Bluetooth profile proxies before clearing session")
+                updateIdle(false)
                 return
             }
             clearManualDisconnectedIfGone(connectedAddrs)

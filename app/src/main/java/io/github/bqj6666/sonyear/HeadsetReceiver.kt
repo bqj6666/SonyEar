@@ -102,6 +102,9 @@ class HeadsetReceiver : BroadcastReceiver() {
                 } else {
                     false
                 }
+                if (serviceStarted) {
+                    KeepAlive.wake(c)
+                }
                 PopupGate.tryShowConnectedDeferred(c, address, name, serviceStarted = serviceStarted)
             }
             return

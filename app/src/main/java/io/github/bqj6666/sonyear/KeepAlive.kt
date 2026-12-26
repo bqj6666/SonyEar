@@ -15,11 +15,33 @@ object KeepAlive {
     private const val TAG = "SonyEar/KeepAlive"
     private const val SP_ASKED = "batt_whitelist_asked"
     private const val SP_IDLE = "monitor_idle"
+    private const val SP_BG_HIDE = "bg_hide"
+    private const val SP_LEGACY_HIDE_RECENTS = "hide_recents"
 
     @JvmStatic
-    fun enabled(ctx: Context): Boolean {
-        val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+    fun enabled(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        val sp = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
         return sp.getBoolean("enable", true) && sp.getBoolean("auto_service", true)
+    }
+
+    @JvmStatic
+    fun isBgHideEnabled(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        val sp = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        return if (sp.contains(SP_BG_HIDE)) {
+            sp.getBoolean(SP_BG_HIDE, false)
+        } else {
+            sp.getBoolean(SP_LEGACY_HIDE_RECENTS, false)
+        }
+    }
+
+    @JvmStatic
+    fun setBgHideEnabled(ctx: Context, enabled: Boolean) {
+        ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
+            .putBoolean(SP_BG_HIDE, enabled)
+            .remove(SP_LEGACY_HIDE_RECENTS)
+            .commit()
     }
 
     @JvmStatic

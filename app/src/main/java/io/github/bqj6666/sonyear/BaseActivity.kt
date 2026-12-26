@@ -65,7 +65,9 @@ object NightMode {
  */
 private fun Activity.recreateWithSurfaceBg() {
     runCatching {
-        if (!AppBackground.usesLiveWallpaperWindow(this)) {
+        if (AppBackground.usesLiveWallpaperWindow(this)) {
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        } else {
             val p = ThemeUtil.Palette(this)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
         }
@@ -75,40 +77,9 @@ private fun Activity.recreateWithSurfaceBg() {
 
 abstract class ThemeAware : Activity() {
     private var appliedThemeSig: String? = null
-    private var appliedLiveWpWindow: Boolean? = null
-    private var relaunching = false
-    private val wallpaperChangeListener: () -> Unit = {
-        if (!isFinishing && !isDestroyed && !relaunching) {
-            val wantLiveWp = AppBackground.usesLiveWallpaperWindow(this)
-            if (AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWpWindow, wantLiveWp)) {
-                recreateSmooth()
-            } else {
-                appliedThemeSig = ThemeUtil.themeSignature(this)
-                AppBackground.attachToActivity(this, ThemeUtil.Palette(this))
-            }
-        }
-    }
-
-    protected open fun buildRelaunchIntent(): android.content.Intent =
-        android.content.Intent(this, javaClass).apply {
-            intent?.data?.let { setData(it) }
-            intent?.extras?.let { putExtras(it) }
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        }
 
     protected fun recreateSmooth() {
-        if (isFinishing || isDestroyed || relaunching) return
-        val wantLiveWp = AppBackground.usesLiveWallpaperWindow(this)
         appliedThemeSig = ThemeUtil.themeSignature(this)
-        if (AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWpWindow, wantLiveWp)) {
-            relaunching = true
-            appliedLiveWpWindow = wantLiveWp
-            startActivity(buildRelaunchIntent())
-            finish()
-            @Suppress("DEPRECATION")
-            overridePendingTransition(0, 0)
-            return
-        }
         recreateWithSurfaceBg()
     }
 
@@ -120,11 +91,6 @@ abstract class ThemeAware : Activity() {
         Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
-        val liveWp = AppBackground.usesLiveWallpaperWindow(this)
-        appliedLiveWpWindow = liveWp
-        if (liveWp) {
-            AppBackground.applyWindowBackground(this, ThemeUtil.Palette(this))
-        }
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
@@ -138,63 +104,25 @@ abstract class ThemeAware : Activity() {
     override fun onResume() {
         super.onResume()
         Lang.refresh(this)
-        AppBackground.addWallpaperChangeListener(wallpaperChangeListener)
-        val wantLiveWp = AppBackground.usesLiveWallpaperWindow(this)
         val now = ThemeUtil.themeSignature(this)
-        if (AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWpWindow, wantLiveWp) ||
-            (appliedThemeSig != null && now != appliedThemeSig)
-        ) {
+        if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
             recreateSmooth()
             return
         }
         if (AppBackground.mode(this) == AppBackground.MODE_WALLPAPER) {
-            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false)
+            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false) {
+                if (!isFinishing && !isDestroyed) recreateSmooth()
+            }
         }
-    }
-
-    override fun onPause() {
-        AppBackground.removeWallpaperChangeListener(wallpaperChangeListener)
-        super.onPause()
     }
 }
 
 abstract class ThemeAwareFragmentActivity : FragmentActivity() {
     private var appliedThemeSig: String? = null
-    private var appliedLiveWpWindow: Boolean? = null
-    private var relaunching = false
-    private val wallpaperChangeListener: () -> Unit = {
-        if (!isFinishing && !isDestroyed && !relaunching) {
-            val wantLiveWp = AppBackground.usesLiveWallpaperWindow(this)
-            if (AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWpWindow, wantLiveWp)) {
-                recreateSmooth()
-            } else {
-                appliedThemeSig = ThemeUtil.themeSignature(this)
-                AppBackground.attachToActivity(this, ThemeUtil.Palette(this))
-            }
-        }
-    }
-
-    protected open fun buildRelaunchIntent(): android.content.Intent =
-        android.content.Intent(this, javaClass).apply {
-            intent?.data?.let { setData(it) }
-            intent?.extras?.let { putExtras(it) }
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION)
-        }
 
     protected fun recreateSmooth() {
-        if (isFinishing || isDestroyed || relaunching) return
-        val wantLiveWp = AppBackground.usesLiveWallpaperWindow(this)
         appliedThemeSig = ThemeUtil.themeSignature(this)
-        if (AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWpWindow, wantLiveWp)) {
-            relaunching = true
-            appliedLiveWpWindow = wantLiveWp
-            startActivity(buildRelaunchIntent())
-            finish()
-            @Suppress("DEPRECATION")
-            overridePendingTransition(0, 0)
-            return
-        }
         recreateWithSurfaceBg()
     }
 
@@ -206,11 +134,6 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
         Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
-        val liveWp = AppBackground.usesLiveWallpaperWindow(this)
-        appliedLiveWpWindow = liveWp
-        if (liveWp) {
-            AppBackground.applyWindowBackground(this, ThemeUtil.Palette(this))
-        }
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
@@ -223,24 +146,17 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         Lang.refresh(this)
-        AppBackground.addWallpaperChangeListener(wallpaperChangeListener)
-        val wantLiveWp = AppBackground.usesLiveWallpaperWindow(this)
         val now = ThemeUtil.themeSignature(this)
-        if (AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWpWindow, wantLiveWp) ||
-            (appliedThemeSig != null && now != appliedThemeSig)
-        ) {
+        if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
             recreateSmooth()
             return
         }
         if (AppBackground.mode(this) == AppBackground.MODE_WALLPAPER) {
-            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false)
+            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false) {
+                if (!isFinishing && !isDestroyed) recreateSmooth()
+            }
         }
-    }
-
-    override fun onPause() {
-        AppBackground.removeWallpaperChangeListener(wallpaperChangeListener)
-        super.onPause()
     }
 }
 

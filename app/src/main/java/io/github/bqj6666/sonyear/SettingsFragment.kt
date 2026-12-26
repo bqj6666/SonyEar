@@ -1,6 +1,5 @@
 package io.github.bqj6666.sonyear
 
-import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -378,15 +377,11 @@ class SettingsFragment : Fragment() {
         val rowHideRecents = makeSwitchRow(
             R.drawable.ic_visibility_off,
             Lang.t(act, "后台隐藏", "背景隱藏", "Hide in recents"),
-            Lang.t(act, "在最近任务中隐藏卡片", "在最近任務中隱藏卡片", "Exclude task from Recents"),
-            sp.getBoolean("hide_recents", false),
+            Lang.t(act, "切到后台时隐藏任务卡片", "切到背景時隱藏任務卡片", "Hide from recents when leaving"),
+            KeepAlive.isBgHideEnabled(act),
             true,
         ) { on ->
-            sp.edit().putBoolean("hide_recents", on).commit()
-            runCatching {
-                val am = act.getSystemService(ActivityManager::class.java)
-                am?.appTasks?.firstOrNull()?.setExcludeFromRecents(on)
-            }
+            KeepAlive.setBgHideEnabled(act, on)
         }
 
         val rowBattOpt = M3Ui.listRow(
@@ -689,14 +684,16 @@ class SettingsFragment : Fragment() {
             "正在探測 LSPosed 模組狀態…",
             "Probing LSPosed module status…",
         )
+        RootShell.retryNow()
         EnvProbe.retryHookProbe()
-        probeHookAsync()
+        probeHookAsync(checkRoot = true)
     }
 
-    private fun probeHookAsync() {
+    private fun probeHookAsync(checkRoot: Boolean = false) {
         val act = activity ?: return
         val appCtx = act.applicationContext
         Thread {
+            if (checkRoot) RootShell.isAvailable()
             EnvProbe.isFastPairHookActive(appCtx)
             act.runOnUiThread {
                 if (!isAdded) return@runOnUiThread
