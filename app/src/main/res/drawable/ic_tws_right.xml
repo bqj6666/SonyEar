@@ -1,0 +1,37 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="128"
+    android:viewportHeight="128">
+    <group
+        android:pivotX="64"
+        android:scaleX="-1">
+        <!-- Right silicone ear-tip (mirrored from left) -->
+        <path
+            android:fillColor="#454E59"
+            android:pathData="M29,63 C22,63 17,69.5 17,77 C17,84.5 22,90 29,90 C36,90 42,84.5 42,76.5 C42,68.5 36,63 29,63 Z" />
+        <!-- Nozzle stem connecting tip to housing -->
+        <path
+            android:fillColor="#5B6470"
+            android:pathData="M34,66 L54,58 L58,76 L37,85 C34,80 34,72 34,66 Z" />
+        <!-- Main ergonomic bud housing -->
+        <path
+            android:fillColor="#7E8894"
+            android:pathData="M62,25 C47,25 38,38 41,56 L45,76 C48,93 62,102 79,100 C97,98 109,83 108,62 C107,40 87,25 62,25 Z" />
+        <!-- Subtle top highlight rim -->
+        <path
+            android:fillColor="#B4BDC8"
+            android:pathData="M63,31 C53,31 47,38 47,49 C47,54 50,58 55,58 C60,46 72,38 89,40 C83,34 73,31 63,31 Z" />
+        <!-- Outer touch faceplate -->
+        <path
+            android:fillColor="#959FA9"
+            android:pathData="M80,45 C67,45 58,54 58,66 C58,78 67,87 80,87 C92,87 101,78 101,66 C101,54 92,45 80,45 Z" />
+        <!-- Acoustic mesh / mic ring accent -->
+        <path
+            android:fillColor="#454E59"
+            android:pathData="M86,74 C83.8,74 82,75.8 82,78 C82,80.2 83.8,82 86,82 C88.2,82 90,80.2 90,78 C90,75.8 88.2,74 86,74 Z" />
+        <path
+            android:fillColor="#5B6470"
+            android:pathData="M71,56 C67.7,56 65,58.7 65,62 C65,65.3 67.7,68 71,68 C74.3,68 77,65.3 77,62 C77,58.7 74.3,56 71,56 Z" />
+    </group>
+</vector>

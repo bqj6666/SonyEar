@@ -107,4 +107,81 @@ class IconStoreTest {
         org.junit.Assert.assertNull(IconStore.findOpaqueBounds(tight, 0, 2))
         org.junit.Assert.assertNull(IconStore.findOpaqueBounds(tight, 2, 3))
     }
+
+    @Test
+    fun sideIconUrisAndCloudLeftRightSaveClearWork() {
+        assertEquals("content://io.github.bqj6666.sonyear.prefs/sony_icon_left", IconStore.LEFT_URI)
+        assertEquals("content://io.github.bqj6666.sonyear.prefs/sony_icon_right", IconStore.RIGHT_URI)
+        assertEquals("content://io.github.bqj6666.sonyear.prefs/sony_icon_case", IconStore.CASE_URI)
+
+        val dir = Files.createTempDirectory("sonyear-side-icon-test").toFile()
+        try {
+            val ctx = IconTestContext(dir)
+            val png = byteArrayOf(1, 2, 3, 4)
+
+            org.junit.Assert.assertTrue(IconStore.saveCloudLeft(ctx, "https://hpc-image.data-gateway.seeds.services/l.png", png))
+            org.junit.Assert.assertTrue(IconStore.saveCloudRight(ctx, "https://hpc-image.data-gateway.seeds.services/r.png", png))
+            org.junit.Assert.assertTrue(IconStore.hasCloudLeft(ctx))
+            org.junit.Assert.assertTrue(IconStore.hasCloudRight(ctx))
+            assertEquals("https://hpc-image.data-gateway.seeds.services/l.png", IconStore.savedCloudLeftUrl(ctx))
+            assertEquals("https://hpc-image.data-gateway.seeds.services/r.png", IconStore.savedCloudRightUrl(ctx))
+            assertEquals(2, IconStore.version(ctx))
+
+            IconStore.clearCloudSideIcons(ctx)
+            org.junit.Assert.assertFalse(IconStore.hasCloudLeft(ctx))
+            org.junit.Assert.assertFalse(IconStore.hasCloudRight(ctx))
+            org.junit.Assert.assertNull(IconStore.savedCloudLeftUrl(ctx))
+            org.junit.Assert.assertNull(IconStore.savedCloudRightUrl(ctx))
+            assertEquals(3, IconStore.version(ctx))
+
+            // Calling clear again when nothing exists should not bump version.
+            IconStore.clearCloudSideIcons(ctx)
+            assertEquals(3, IconStore.version(ctx))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    private class IconTestContext(private val dir: java.io.File) : android.content.ContextWrapper(null) {
+        private val ints = mutableMapOf<String, Int>()
+        private val strings = mutableMapOf<String, String?>()
+
+        private val editor = java.lang.reflect.Proxy.newProxyInstance(
+            android.content.SharedPreferences.Editor::class.java.classLoader,
+            arrayOf(android.content.SharedPreferences.Editor::class.java),
+        ) { self, method, args ->
+            when (method.name) {
+                "putInt" -> { ints[args[0] as String] = args[1] as Int; self }
+                "putString" -> { strings[args[0] as String] = args[1] as? String; self }
+                "remove" -> {
+                    val key = args[0] as String
+                    ints.remove(key)
+                    strings.remove(key)
+                    self
+                }
+                "apply" -> null
+                "commit" -> true
+                else -> self
+            }
+        } as android.content.SharedPreferences.Editor
+
+        private val prefs = java.lang.reflect.Proxy.newProxyInstance(
+            android.content.SharedPreferences::class.java.classLoader,
+            arrayOf(android.content.SharedPreferences::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getInt" -> ints[args[0] as String] ?: args[1] as Int
+                "getString" -> strings[args[0] as String] ?: args[1] as? String
+                "contains" -> {
+                    val key = args[0] as String
+                    ints.containsKey(key) || strings.containsKey(key)
+                }
+                "edit" -> editor
+                else -> null
+            }
+        } as android.content.SharedPreferences
+
+        override fun getFilesDir(): java.io.File = dir
+        override fun getSharedPreferences(name: String?, mode: Int): android.content.SharedPreferences = prefs
+    }
 }

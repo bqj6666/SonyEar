@@ -1,5 +1,6 @@
 package dev.sonypods.data
 
+import dev.sonypods.config.CloudModelInfoNetwork
 import org.json.JSONArray
 
 data class SonyModelImageMatch(
@@ -7,6 +8,8 @@ data class SonyModelImageMatch(
     val modelColor: String,
     val imageUrl: String,
     val sourceColor: String?,
+    val leftImageUrl: String? = null,
+    val rightImageUrl: String? = null,
 )
 
 /**
@@ -82,6 +85,8 @@ class SonyModelImageCatalog(
                 modelColor = it.modelColor,
                 imageUrl = it.imageUrl,
                 sourceColor = it.sourceColor,
+                leftImageUrl = it.leftImageUrl,
+                rightImageUrl = it.rightImageUrl,
             )
         }
     }
@@ -93,6 +98,10 @@ class SonyModelImageCatalog(
                 val item = array.optJSONObject(index) ?: continue
                 val modelName = item.optString("model_name").takeIf { it.isNotBlank() } ?: continue
                 val imageUrl = item.optString("sca_image_image_url").takeIf { it.isNotBlank() } ?: continue
+                val leftUrl = item.optString("wp_left_image_url")
+                    .takeIf { it.isNotBlank() && CloudModelInfoNetwork.isImageUrlAllowed(it) }
+                val rightUrl = item.optString("wp_right_image_url")
+                    .takeIf { it.isNotBlank() && CloudModelInfoNetwork.isImageUrlAllowed(it) }
                 val colorId = item.optString("model_color_id")
                     .takeIf { it.isNotBlank() }
                     ?.let(::parseColorId)
@@ -103,6 +112,8 @@ class SonyModelImageCatalog(
                         modelColorId = colorId,
                         imageUrl = imageUrl,
                         sourceColor = item.optString("sca_source_color").takeIf { it.isNotBlank() },
+                        leftImageUrl = leftUrl,
+                        rightImageUrl = rightUrl,
                     )
                 )
             }
@@ -115,6 +126,8 @@ class SonyModelImageCatalog(
         val modelColorId: Int?,
         val imageUrl: String,
         val sourceColor: String?,
+        val leftImageUrl: String? = null,
+        val rightImageUrl: String? = null,
     )
 
     private companion object {

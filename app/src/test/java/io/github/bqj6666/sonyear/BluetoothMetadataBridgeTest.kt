@@ -175,6 +175,203 @@ class BluetoothMetadataBridgeTest {
     }
 
     @Test
+    fun isRelevantMetadataKey_coversAllSingleAndUntetheredKeys() {
+        val expected = listOf(5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 25)
+        for (k in expected) {
+            assertTrue("expected key $k to be relevant", BluetoothMetadataBridge.isRelevantMetadataKey(k))
+        }
+        assertTrue(!BluetoothMetadataBridge.isRelevantMetadataKey(0))
+        assertTrue(!BluetoothMetadataBridge.isRelevantMetadataKey(16))
+        assertTrue(!BluetoothMetadataBridge.isRelevantMetadataKey(99))
+    }
+
+    @Test
+    fun resolveMetadata_singleIconModeOverridesNativeUntetheredTags() {
+        assertEquals(
+            "false",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_IS_UNTETHERED_HEADSET,
+                original = "true".toByteArray(Charsets.UTF_8),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = twsSnapshot.copy(untetheredHeader = false),
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            BluetoothMetadataBridge.DEVICE_TYPE_DEFAULT,
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_DEVICE_TYPE,
+                original = BluetoothMetadataBridge.DEVICE_TYPE_UNTETHERED_HEADSET.toByteArray(Charsets.UTF_8),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = twsSnapshot.copy(untetheredHeader = false),
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+    }
+
+    @Test
+    fun resolveMetadata_untetheredModeEmitsThreeIconsBatteriesAndCharging() {
+        val snap = twsSnapshot.copy(untetheredHeader = true)
+        assertEquals(
+            "true",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_IS_UNTETHERED_HEADSET,
+                original = null,
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            BluetoothMetadataBridge.DEVICE_TYPE_UNTETHERED_HEADSET,
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_DEVICE_TYPE,
+                original = BluetoothMetadataBridge.DEVICE_TYPE_DEFAULT.toByteArray(Charsets.UTF_8),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            "${IconStore.LEFT_URI}?v=3",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_LEFT_ICON,
+                original = null,
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            "${IconStore.RIGHT_URI}?v=3",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_RIGHT_ICON,
+                original = ByteArray(0),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            "${IconStore.CASE_URI}?v=3",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_CASE_ICON,
+                original = null,
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertNull(
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_LEFT_ICON,
+                original = "content://native/left".toByteArray(Charsets.UTF_8),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            ),
+        )
+        assertEquals(
+            "92",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_LEFT_BATTERY,
+                original = null,
+                address = "ac:80:0a:fe:23:aa",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            "85",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_RIGHT_BATTERY,
+                original = "50".toByteArray(Charsets.UTF_8),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            "43",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_CASE_BATTERY,
+                original = null,
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap,
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertEquals(
+            "-1",
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_LEFT_BATTERY,
+                original = "99".toByteArray(Charsets.UTF_8),
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = snap.copy(battLeft = -1),
+                isSystemUi = false,
+            )!!.toString(Charsets.UTF_8),
+        )
+        assertNull(
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_UNTETHERED_LEFT_BATTERY,
+                original = null,
+                address = "11:22:33:44:55:66",
+                snapshot = snap,
+                isSystemUi = false,
+            ),
+        )
+        for (chargeKey in listOf(
+            BluetoothMetadataBridge.METADATA_UNTETHERED_LEFT_CHARGING,
+            BluetoothMetadataBridge.METADATA_UNTETHERED_RIGHT_CHARGING,
+            BluetoothMetadataBridge.METADATA_UNTETHERED_CASE_CHARGING,
+        )) {
+            assertEquals(
+                "false",
+                BluetoothMetadataBridge.resolveMetadata(
+                    key = chargeKey,
+                    original = null,
+                    address = "AC:80:0A:FE:23:AA",
+                    snapshot = snap,
+                    isSystemUi = false,
+                )!!.toString(Charsets.UTF_8),
+            )
+            assertNull(
+                BluetoothMetadataBridge.resolveMetadata(
+                    key = chargeKey,
+                    original = "true".toByteArray(Charsets.UTF_8),
+                    address = "AC:80:0A:FE:23:AA",
+                    snapshot = snap,
+                    isSystemUi = false,
+                ),
+            )
+        }
+
+        // Over-ear headset stays single-icon even when untetheredHeader toggle is true.
+        val overEar = twsSnapshot.copy(
+            untetheredHeader = true,
+            formFactor = BatteryStore.FORM_HEADSET,
+            battSingle = 80,
+            battLeft = -1,
+            battRight = -1,
+            battCase = -1,
+        )
+        assertTrue(!overEar.useUntetheredHeader)
+        assertNull(
+            BluetoothMetadataBridge.resolveMetadata(
+                key = BluetoothMetadataBridge.METADATA_IS_UNTETHERED_HEADSET,
+                original = null,
+                address = "AC:80:0A:FE:23:AA",
+                snapshot = overEar,
+                isSystemUi = false,
+            ),
+        )
+        assertTrue(
+            BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(untetheredHeader = false)) !=
+                BluetoothMetadataBridge.headerRefreshSignature(snap),
+        )
+    }
+
+    @Test
     fun resolveBatteryLevel_matchesConnectedAddressAndSkipsSameValue() {
         assertEquals(85, BluetoothMetadataBridge.resolveBatteryLevel(-1, "ac:80:0a:fe:23:aa", twsSnapshot))
         assertEquals(85, BluetoothMetadataBridge.resolveBatteryLevel(100, "AC:80:0A:FE:23:AA", twsSnapshot))

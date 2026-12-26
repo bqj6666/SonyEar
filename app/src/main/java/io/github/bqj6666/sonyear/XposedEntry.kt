@@ -349,10 +349,7 @@ class XposedEntry : XposedModule() {
             val getMetaM = BluetoothDevice::class.java.getDeclaredMethod("getMetadata", Int::class.javaPrimitiveType)
             hook(getMetaM).intercept { chain ->
                 val key = chain.args.getOrNull(0) as? Int ?: return@intercept chain.proceed()
-                val relevant = key == BluetoothMetadataBridge.METADATA_MAIN_ICON ||
-                    key == BluetoothMetadataBridge.METADATA_DEVICE_TYPE ||
-                    key == BluetoothMetadataBridge.METADATA_MAIN_BATTERY ||
-                    key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS
+                val relevant = BluetoothMetadataBridge.isRelevantMetadataKey(key)
                 if (!relevant || inMetaHook.get() == true) return@intercept chain.proceed()
 
                 val original = chain.proceed() as? ByteArray
@@ -459,12 +456,12 @@ class XposedEntry : XposedModule() {
                     val addr = HookHelper.callMethod(cached, "getAddress") as? String
                     val name = HookHelper.callMethod(cached, "getName") as? String
                     val snap = getCachedMetaSnapshot(ctx) ?: return@runCatching
-                    if (!snap.hasTws) return@runCatching
                     val isSony = isSonyDevice(addr, name)
                     if (!isSony || !BluetoothMetadataBridge.matchesConnected(addr, snap)) return@runCatching
 
                     activeAdvHeaderCtrl = WeakReference(ctrl)
                     lastHeaderRefreshSig = BluetoothMetadataBridge.headerRefreshSignature(snap)
+                    if (!snap.hasTws || snap.useUntetheredHeader) return@runCatching
 
                     val layoutPref = HookHelper.getObjectField(ctrl, "mLayoutPreference") ?: return@runCatching
                     val summaryId = ctx.resources.getIdentifier("entity_header_summary", "id", ctx.packageName)
@@ -474,7 +471,7 @@ class XposedEntry : XposedModule() {
                     val patchSummary = Runnable {
                         runCatching {
                             val latest = getCachedMetaSnapshot(ctx) ?: snap
-                            if (!latest.hasTws || !BluetoothMetadataBridge.matchesConnected(addr, latest)) return@runCatching
+                            if (!latest.hasTws || latest.useUntetheredHeader || !BluetoothMetadataBridge.matchesConnected(addr, latest)) return@runCatching
                             val updated = BluetoothMetadataBridge.formatTwsHeaderSummary(
                                 existingSummary = summaryTv.text?.toString(),
                                 snapshot = latest,
@@ -1501,6 +1498,7 @@ class XposedEntry : XposedModule() {
             connectedAddress = map["connectedAddr"]?.takeIf { it.isNotBlank() },
             officialEnabled = map["officialEnabled"] != "0",
             selfDrawPanel = map["selfDrawPanel"] == "1",
+            untetheredHeader = map["untetheredHeader"] != "0",
             hasIcon = map["hasIcon"] == "1",
             iconVer = map["iconVer"]?.toIntOrNull() ?: 0,
             formFactor = map["formFactor"].orEmpty().ifEmpty { BatteryStore.FORM_UNKNOWN },

@@ -201,6 +201,52 @@ class AppBackgroundTest {
     }
 
     @Test
+    fun `isStaticWallpaperCacheFresh rejects invalid wpId old cache version and missing files`() {
+        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 0, savedWpId = 0, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
+        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = -1, savedWpId = -1, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
+        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 42, savedCacheVer = AppBackground.WP_CACHE_VER - 1, cacheExists = true))
+        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 41, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
+        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 42, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = false))
+        assertTrue(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 42, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
+    }
+
+    @Test
+    fun `selectRootWallpaperCandidates orders orig and crop by mtime`() {
+        assertEquals(
+            listOf("/data/system/users/0/wallpaper_orig", "/data/system/users/0/wallpaper"),
+            AppBackground.selectRootWallpaperCandidates(userId = 0, origNewerThanCrop = true),
+        )
+        assertEquals(
+            listOf("/data/system/users/10/wallpaper", "/data/system/users/10/wallpaper_orig"),
+            AppBackground.selectRootWallpaperCandidates(userId = 10, origNewerThanCrop = false),
+        )
+    }
+
+    @Test
+    fun `invalidateWallpaperCache deletes cache clears keys and bumps revision`() {
+        val dir = Files.createTempDirectory("bg_test_invalidate").toFile()
+        try {
+            val ctx = BgTestContext(dir)
+            val cache = File(dir, "sys_wallpaper_cache").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            sp.edit()
+                .putInt(AppBackground.KEY_WP_ID, 7)
+                .putInt(AppBackground.KEY_WP_CACHE_VER, AppBackground.WP_CACHE_VER)
+                .putInt(AppBackground.KEY_REV, 3)
+                .commit()
+
+            AppBackground.invalidateWallpaperCache(ctx)
+
+            assertFalse(cache.exists())
+            assertEquals(-999, sp.getInt(AppBackground.KEY_WP_ID, -999))
+            assertEquals(0, sp.getInt(AppBackground.KEY_WP_CACHE_VER, 0))
+            assertEquals(4, sp.getInt(AppBackground.KEY_REV, 0))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `source code has no const val aliasing R resource ids`() {
         val srcDir = sequenceOf(
             File("src/main/java/io/github/bqj6666/sonyear"),

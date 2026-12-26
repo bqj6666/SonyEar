@@ -11,13 +11,43 @@ package io.github.bqj6666.sonyear
 internal object BluetoothMetadataBridge {
     const val METADATA_MAIN_ICON = 5
     const val METADATA_IS_UNTETHERED_HEADSET = 6
+    const val METADATA_UNTETHERED_LEFT_ICON = 7
+    const val METADATA_UNTETHERED_RIGHT_ICON = 8
+    const val METADATA_UNTETHERED_CASE_ICON = 9
+    const val METADATA_UNTETHERED_LEFT_BATTERY = 10
+    const val METADATA_UNTETHERED_RIGHT_BATTERY = 11
+    const val METADATA_UNTETHERED_CASE_BATTERY = 12
+    const val METADATA_UNTETHERED_LEFT_CHARGING = 13
+    const val METADATA_UNTETHERED_RIGHT_CHARGING = 14
+    const val METADATA_UNTETHERED_CASE_CHARGING = 15
     const val METADATA_DEVICE_TYPE = 17
     const val METADATA_MAIN_BATTERY = 18
     const val METADATA_FAST_PAIR_CUSTOMIZED_FIELDS = 25
 
     const val DEVICE_TYPE_DEFAULT = "Default"
+    const val DEVICE_TYPE_UNTETHERED_HEADSET = "Untethered Headset"
+    const val PREF_UNTETHERED_HEADER = "feat_detail_untethered_header"
     const val KEY_HEARABLE_CONTROL_SLICE = "HEARABLE_CONTROL_SLICE_WITH_WIDTH"
     const val METADATA_MAX_LENGTH = 2048
+
+    private val RELEVANT_KEYS = setOf(
+        METADATA_MAIN_ICON,
+        METADATA_IS_UNTETHERED_HEADSET,
+        METADATA_UNTETHERED_LEFT_ICON,
+        METADATA_UNTETHERED_RIGHT_ICON,
+        METADATA_UNTETHERED_CASE_ICON,
+        METADATA_UNTETHERED_LEFT_BATTERY,
+        METADATA_UNTETHERED_RIGHT_BATTERY,
+        METADATA_UNTETHERED_CASE_BATTERY,
+        METADATA_UNTETHERED_LEFT_CHARGING,
+        METADATA_UNTETHERED_RIGHT_CHARGING,
+        METADATA_UNTETHERED_CASE_CHARGING,
+        METADATA_DEVICE_TYPE,
+        METADATA_MAIN_BATTERY,
+        METADATA_FAST_PAIR_CUSTOMIZED_FIELDS,
+    )
+
+    fun isRelevantMetadataKey(key: Int): Boolean = key in RELEVANT_KEYS
 
     data class DeviceMetaSnapshot(
         val connected: Boolean = false,
@@ -25,6 +55,7 @@ internal object BluetoothMetadataBridge {
         val connectedAddress: String? = null,
         val officialEnabled: Boolean = true,
         val selfDrawPanel: Boolean = true,
+        val untetheredHeader: Boolean = false,
         val hasIcon: Boolean = false,
         val iconVer: Int = 0,
         val formFactor: String = BatteryStore.FORM_UNKNOWN,
@@ -36,6 +67,12 @@ internal object BluetoothMetadataBridge {
     ) {
         val hasTws: Boolean
             get() = battLeft in 0..100 || battRight in 0..100 || battCase in 0..100
+
+        val isTwsHeadset: Boolean
+            get() = formFactor == BatteryStore.FORM_TRUE_WIRELESS || hasTws
+
+        val useUntetheredHeader: Boolean
+            get() = untetheredHeader && isTwsHeadset
     }
 
     fun overallBattery(snapshot: DeviceMetaSnapshot): Int {
@@ -168,9 +205,53 @@ internal object BluetoothMetadataBridge {
                 null
             }
         }
-        METADATA_DEVICE_TYPE -> {
-            if ((original == null || original.isEmpty()) && snapshot.hasIcon) {
+        METADATA_IS_UNTETHERED_HEADSET -> when {
+            snapshot.useUntetheredHeader -> "true".toByteArray(Charsets.UTF_8)
+            !snapshot.untetheredHeader &&
+                original?.toString(Charsets.UTF_8).equals("true", ignoreCase = true) ->
+                "false".toByteArray(Charsets.UTF_8)
+            else -> null
+        }
+        METADATA_DEVICE_TYPE -> when {
+            snapshot.useUntetheredHeader -> DEVICE_TYPE_UNTETHERED_HEADSET.toByteArray(Charsets.UTF_8)
+            (original == null || original.isEmpty()) && snapshot.hasIcon ->
                 DEVICE_TYPE_DEFAULT.toByteArray(Charsets.UTF_8)
+            !snapshot.untetheredHeader &&
+                original?.toString(Charsets.UTF_8).equals(DEVICE_TYPE_UNTETHERED_HEADSET, ignoreCase = true) ->
+                DEVICE_TYPE_DEFAULT.toByteArray(Charsets.UTF_8)
+            else -> null
+        }
+        METADATA_UNTETHERED_LEFT_ICON -> {
+            if (snapshot.useUntetheredHeader && (original == null || original.isEmpty())) {
+                "${IconStore.LEFT_URI}?v=${snapshot.iconVer}".toByteArray(Charsets.UTF_8)
+            } else {
+                null
+            }
+        }
+        METADATA_UNTETHERED_RIGHT_ICON -> {
+            if (snapshot.useUntetheredHeader && (original == null || original.isEmpty())) {
+                "${IconStore.RIGHT_URI}?v=${snapshot.iconVer}".toByteArray(Charsets.UTF_8)
+            } else {
+                null
+            }
+        }
+        METADATA_UNTETHERED_CASE_ICON -> {
+            if (snapshot.useUntetheredHeader && (original == null || original.isEmpty())) {
+                "${IconStore.CASE_URI}?v=${snapshot.iconVer}".toByteArray(Charsets.UTF_8)
+            } else {
+                null
+            }
+        }
+        METADATA_UNTETHERED_LEFT_BATTERY -> resolveUntetheredBattery(snapshot.battLeft, address, snapshot)
+        METADATA_UNTETHERED_RIGHT_BATTERY -> resolveUntetheredBattery(snapshot.battRight, address, snapshot)
+        METADATA_UNTETHERED_CASE_BATTERY -> resolveUntetheredBattery(snapshot.battCase, address, snapshot)
+        METADATA_UNTETHERED_LEFT_CHARGING,
+        METADATA_UNTETHERED_RIGHT_CHARGING,
+        METADATA_UNTETHERED_CASE_CHARGING -> {
+            if (snapshot.useUntetheredHeader && matchesConnected(address, snapshot) &&
+                (original == null || original.isEmpty())
+            ) {
+                "false".toByteArray(Charsets.UTF_8)
             } else {
                 null
             }
@@ -184,6 +265,19 @@ internal object BluetoothMetadataBridge {
             }
         }
         else -> null
+    }
+
+    private fun resolveUntetheredBattery(
+        level: Int,
+        address: String?,
+        snapshot: DeviceMetaSnapshot,
+    ): ByteArray? {
+        if (!snapshot.useUntetheredHeader || !matchesConnected(address, snapshot)) return null
+        return when {
+            level in 0..100 -> level.toString().toByteArray(Charsets.UTF_8)
+            snapshot.hasTws -> "-1".toByteArray(Charsets.UTF_8)
+            else -> null
+        }
     }
 
     /**
@@ -205,7 +299,7 @@ internal object BluetoothMetadataBridge {
     fun headerRefreshSignature(snapshot: DeviceMetaSnapshot): String =
         "${snapshot.connected}|${snapshot.hasIcon}|${snapshot.iconVer}|" +
             "${snapshot.battSingle}|${snapshot.battLeft}|${snapshot.battRight}|" +
-            "${snapshot.battCase}|${snapshot.battSystem}"
+            "${snapshot.battCase}|${snapshot.battSystem}|${snapshot.useUntetheredHeader}"
 
     /**
      * Appends or replaces localized L/R/Case breakdown on Settings' header summary cleanly.

@@ -38,11 +38,36 @@ object SonyCloudImageManager {
         if (state.connectedDevice == null) return
         val modelName = state.deviceInfo.modelName?.takeIf { it.isNotBlank() }
         val imageUrl = state.deviceInfo.modelImageUrl?.takeIf { it.isNotBlank() }
+        val leftUrl = state.deviceInfo.modelLeftImageUrl?.takeIf { it.isNotBlank() }
+        val rightUrl = state.deviceInfo.modelRightImageUrl?.takeIf { it.isNotBlank() }
 
+        if (imageUrl != null && imageUrl != IconStore.savedCloudUrl(app) && leftUrl == null && rightUrl == null) {
+            IconStore.clearCloudSideIcons(app)
+        }
         if (imageUrl != null) {
             ensureImageDownloaded(app, imageUrl)
         } else if (modelName != null) {
             ensureCatalogForModel(app, modelName, onCatalogUpdated)
+        }
+        if (leftUrl != null) {
+            ensureSideImageDownloaded(
+                context = app,
+                imageUrl = leftUrl,
+                fmtKey = CLOUD_LEFT_ICON_FMT_KEY,
+                savedUrl = { IconStore.savedCloudLeftUrl(app) },
+                hasFile = { IconStore.hasCloudLeft(app) },
+                save = { url, png -> IconStore.saveCloudLeft(app, url, png) },
+            )
+        }
+        if (rightUrl != null) {
+            ensureSideImageDownloaded(
+                context = app,
+                imageUrl = rightUrl,
+                fmtKey = CLOUD_RIGHT_ICON_FMT_KEY,
+                savedUrl = { IconStore.savedCloudRightUrl(app) },
+                hasFile = { IconStore.hasCloudRight(app) },
+                save = { url, png -> IconStore.saveCloudRight(app, url, png) },
+            )
         }
     }
 
@@ -85,12 +110,32 @@ object SonyCloudImageManager {
     }
 
     private const val CLOUD_ICON_FMT_KEY = "cloud_icon_fmt"
+    private const val CLOUD_LEFT_ICON_FMT_KEY = "cloud_left_icon_fmt"
+    private const val CLOUD_RIGHT_ICON_FMT_KEY = "cloud_right_icon_fmt"
     private const val CLOUD_ICON_FMT_VERSION = 3
 
     private fun ensureImageDownloaded(context: Context, imageUrl: String) {
+        ensureSideImageDownloaded(
+            context = context,
+            imageUrl = imageUrl,
+            fmtKey = CLOUD_ICON_FMT_KEY,
+            savedUrl = { IconStore.savedCloudUrl(context) },
+            hasFile = { IconStore.hasCloud(context) },
+            save = { url, png -> IconStore.saveCloud(context, url, png) },
+        )
+    }
+
+    private fun ensureSideImageDownloaded(
+        context: Context,
+        imageUrl: String,
+        fmtKey: String,
+        savedUrl: () -> String?,
+        hasFile: () -> Boolean,
+        save: (String, ByteArray) -> Boolean,
+    ) {
         val prefs = context.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-        val fmtOk = prefs.getInt(CLOUD_ICON_FMT_KEY, 0) >= CLOUD_ICON_FMT_VERSION
-        if (fmtOk && imageUrl == IconStore.savedCloudUrl(context) && IconStore.hasCloud(context)) return
+        val fmtOk = prefs.getInt(fmtKey, 0) >= CLOUD_ICON_FMT_VERSION
+        if (fmtOk && imageUrl == savedUrl() && hasFile()) return
         if (imageUrl in failedUrls || !inFlightUrls.add(imageUrl)) return
         scope.launch {
             try {
@@ -100,8 +145,8 @@ object SonyCloudImageManager {
                     return@launch
                 }
                 val png = IconStore.decodeAndNormalizePng(raw)
-                if (IconStore.saveCloud(context, imageUrl, png)) {
-                    prefs.edit().putInt(CLOUD_ICON_FMT_KEY, CLOUD_ICON_FMT_VERSION).apply()
+                if (save(imageUrl, png)) {
+                    prefs.edit().putInt(fmtKey, CLOUD_ICON_FMT_VERSION).apply()
                     CtrlBus.postDcChanged()
                 }
             } catch (t: Throwable) {

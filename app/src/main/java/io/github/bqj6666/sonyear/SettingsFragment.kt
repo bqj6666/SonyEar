@@ -57,6 +57,7 @@ class SettingsFragment : Fragment() {
     private var syncingHooks = false
     private val hookSwitchEntries = ArrayList<HookSwitchEntry>()
     private var hookStyleRow: View? = null
+    private var hookHeaderStyleRow: View? = null
     private var hookTimingRow: View? = null
     private var hookDelayRow: View? = null
 
@@ -260,6 +261,28 @@ class SettingsFragment : Fragment() {
         }
         hookStyleRow = rowStyle
 
+        val headerStyleItems = arrayOf(
+            Lang.t(act, "单图标", "單圖示", "Single icon"),
+            Lang.t(act, "三图标（左/盒/右）", "三圖示（左/盒/右）", "Three icons (L/Case/R)"),
+        )
+        val rowHeaderStyle = M3Ui.dropdownRow(
+            act, pal,
+            Lang.t(act, "详情页图标样式", "詳情頁圖示樣式", "Details header style"),
+            null,
+            headerStyleItems,
+            if (sp.getBoolean(BluetoothMetadataBridge.PREF_UNTETHERED_HEADER, true)) 1 else 0,
+        ) { idx ->
+            if (!EnvProbe.hookUsable()) return@dropdownRow
+            sp.edit().putBoolean(BluetoothMetadataBridge.PREF_UNTETHERED_HEADER, idx == 1).commit()
+            CtrlBus.postDcChanged()
+            Toast.makeText(
+                act,
+                Lang.t(act, "重开蓝牙设置页生效", "重開藍牙設定頁生效", "Reopen Bluetooth settings to apply"),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        hookHeaderStyleRow = rowHeaderStyle
+
         val rowHandover = makeSwitchRow(
             R.drawable.ic_refresh,
             Lang.t(act, "Sound Connect 自动让权", "Sound Connect 自動讓權", "Sound Connect auto-handover"),
@@ -268,7 +291,7 @@ class SettingsFragment : Fragment() {
             true,
         ) { on -> sp.edit().putBoolean("feat_sc_handover", on).commit() }
 
-        box.addView(M3Ui.groupCard(act, pal, rowOfficial, rowDetail, rowStyle, rowHandover))
+        box.addView(M3Ui.groupCard(act, pal, rowOfficial, rowDetail, rowStyle, rowHeaderStyle, rowHandover))
 
         // 5. Connection popup (hook-gated)
         box.addView(M3Ui.sectionTitle(act, pal, Lang.t(act, "连接弹窗", "連線彈窗", "Connection popup")))
@@ -575,6 +598,7 @@ class SettingsFragment : Fragment() {
         battOptSubTv = null
         hookHintLabel = null
         hookStyleRow = null
+        hookHeaderStyleRow = null
         hookTimingRow = null
         hookDelayRow = null
         tandemDebugRow = null
@@ -643,7 +667,7 @@ class SettingsFragment : Fragment() {
                 entry.row.isClickable = hookOn
                 entry.row.alpha = if (hookOn) 1f else 0.4f
             }
-            for (r in listOf(hookStyleRow, hookTimingRow, hookDelayRow)) {
+            for (r in listOf(hookStyleRow, hookHeaderStyleRow, hookTimingRow, hookDelayRow)) {
                 r?.isEnabled = hookOn
                 r?.isClickable = hookOn
                 r?.alpha = if (hookOn) 1f else 0.4f
@@ -693,7 +717,14 @@ class SettingsFragment : Fragment() {
         val act = activity ?: return
         val appCtx = act.applicationContext
         Thread {
-            if (checkRoot) RootShell.isAvailable()
+            if (checkRoot && RootShell.isAvailable() && AppBackground.mode(appCtx) == AppBackground.MODE_WALLPAPER) {
+                AppBackground.invalidateWallpaperCache(appCtx)
+                AppBackground.refreshSystemWallpaperAsync(appCtx, allowRootProbe = false) {
+                    if (isAdded) {
+                        activity?.let { if (!it.isFinishing && !it.isDestroyed) it.recreate() }
+                    }
+                }
+            }
             EnvProbe.isFastPairHookActive(appCtx)
             act.runOnUiThread {
                 if (!isAdded) return@runOnUiThread

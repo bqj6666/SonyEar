@@ -296,6 +296,8 @@ data class DeviceInfoState(
     val modelColorCode: Int? = null,
     val modelImageUrl: String? = null,
     val modelImageSourceColor: String? = null,
+    val modelLeftImageUrl: String? = null,
+    val modelRightImageUrl: String? = null,
     val protocolReady: Boolean = false,
     /** Runtime protocol version reported by RET_PROTOCOL_INFO (V1: 2 bytes BE; V2: 4). */
     val protocolVersion: Int? = null,
@@ -3527,6 +3529,8 @@ class SonyHeadphoneRepository private constructor(
         return copy(
             modelImageUrl = match?.imageUrl,
             modelImageSourceColor = match?.sourceColor,
+            modelLeftImageUrl = match?.leftImageUrl,
+            modelRightImageUrl = match?.rightImageUrl,
             modelColor = match?.modelColor ?: modelColor ?: parseModelColor(seriesAndColor),
             modelColorCode = modelColorCode,
         )

@@ -47,6 +47,8 @@ object AppBackground {
     const val KEY_MODE = "bg_mode"
     const val KEY_REV = "bg_rev"
     const val KEY_WP_ID = "bg_wp_id"
+    const val KEY_WP_CACHE_VER = "bg_wp_cache_ver"
+    const val WP_CACHE_VER = 2
     const val KEY_BG_BLUR_DP = "bg_blur_radius"
     const val KEY_BG_TRANSPARENCY = "bg_transparency"
 
@@ -444,14 +446,65 @@ object AppBackground {
         return rotated
     }
 
+    private fun toSoftwareBitmap(src: Bitmap): Bitmap? {
+        if (src.isRecycled) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE) {
+            runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } else {
+            src
+        }
+    }
+
     private fun scaleBitmapToMax(src: Bitmap, maxDim: Int): Bitmap {
-        val curMax = maxOf(src.width, src.height)
-        if (curMax <= 0) return src
-        if (curMax <= maxDim && src.config == Bitmap.Config.ARGB_8888) return src
+        val safeSrc = toSoftwareBitmap(src) ?: return src
+        val curMax = maxOf(safeSrc.width, safeSrc.height)
+        if (curMax <= 0) return safeSrc
+        if (curMax <= maxDim && safeSrc.config == Bitmap.Config.ARGB_8888) return safeSrc
         val ratio = if (curMax > maxDim) maxDim.toFloat() / curMax.toFloat() else 1f
-        val dstW = Math.max(1, Math.round(src.width * ratio))
-        val dstH = Math.max(1, Math.round(src.height * ratio))
-        return Bitmap.createScaledBitmap(src, dstW, dstH, true)
+        val dstW = Math.max(1, Math.round(safeSrc.width * ratio))
+        val dstH = Math.max(1, Math.round(safeSrc.height * ratio))
+        val scaled = Bitmap.createScaledBitmap(safeSrc, dstW, dstH, true)
+        if (safeSrc !== src && scaled !== safeSrc) runCatching { safeSrc.recycle() }
+        return scaled
+    }
+
+    @JvmStatic
+    fun isStaticWallpaperCacheFresh(
+        wpId: Int,
+        savedWpId: Int,
+        savedCacheVer: Int,
+        cacheExists: Boolean,
+    ): Boolean = wpId > 0 && cacheExists && savedWpId == wpId && savedCacheVer == WP_CACHE_VER
+
+    @JvmStatic
+    fun selectRootWallpaperCandidates(userId: Int, origNewerThanCrop: Boolean): List<String> =
+        if (origNewerThanCrop) {
+            listOf(
+                "/data/system/users/$userId/wallpaper_orig",
+                "/data/system/users/$userId/wallpaper",
+            )
+        } else {
+            listOf(
+                "/data/system/users/$userId/wallpaper",
+                "/data/system/users/$userId/wallpaper_orig",
+            )
+        }
+
+    @JvmStatic
+    fun invalidateWallpaperCache(c: Context) {
+        val appCtx = c.applicationContext ?: c
+        runCatching {
+            appCtx.filesDir?.let { File(it, FILE_WP_CACHE).delete() }
+        }
+        runCatching {
+            appCtx.getSharedPreferences(SP, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_WP_ID)
+                .remove(KEY_WP_CACHE_VER)
+                .commit()
+        }
+        clearBitmapCache()
+        bumpRevision(appCtx)
     }
 
     private fun saveBitmapAtomically(bmp: Bitmap, tmpNew: File, target: File): Boolean {
@@ -494,8 +547,9 @@ object AppBackground {
     }
 
     /**
-     * 后台尝试同步系统静态壁纸快照（免权先试 WallpaperManager，有 root 时兜底读取系统壁纸文件）。
-     * 若当前系统为动态壁纸或无读取权限，则安全跳过，由实时窗口壁纸路径接管显示。
+     * 后台尝试同步系统静态壁纸快照（有 root 时优先读取系统壁纸文件并按修改时间择新，
+     * 否则仅尝试不回退默认壁纸的 peekDrawable；绝不调用会静默返回默认图的 getDrawable）。
+     * 若当前系统为动态壁纸或无读取权限，则清理旧缓存并由实时窗口壁纸路径接管显示。
      */
     @JvmStatic
     fun refreshSystemWallpaperAsync(
@@ -515,21 +569,28 @@ object AppBackground {
                 val dir = runCatching { appCtx.filesDir }.getOrNull()
                 if (wm == null || dir == null) return@Thread
 
+                val sp = appCtx.getSharedPreferences(SP, Context.MODE_PRIVATE)
                 val cacheFile = File(dir, FILE_WP_CACHE)
-                if (wm.wallpaperInfo != null) {
-                    if (cacheFile.exists()) {
-                        cacheFile.delete()
+                val wpInfo = runCatching { wm.wallpaperInfo }.getOrNull()
+                if (wpInfo != null) {
+                    if (cacheFile.exists() || sp.contains(KEY_WP_ID) || sp.contains(KEY_WP_CACHE_VER)) {
+                        runCatching { cacheFile.delete() }
+                        sp.edit().remove(KEY_WP_ID).remove(KEY_WP_CACHE_VER).commit()
                         clearBitmapCache()
                         bumpRevision(appCtx)
                         changed = true
                     }
+                    AppLog.i("AppBackground", "live wallpaper active (${wpInfo.packageName}); cleared static cache")
                     return@Thread
                 }
 
-                val sp = appCtx.getSharedPreferences(SP, Context.MODE_PRIVATE)
                 val wpId = runCatching { wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
-                if (wpId != 0 && cacheFile.isFile && cacheFile.length() > 0L &&
-                    sp.getInt(KEY_WP_ID, Int.MIN_VALUE) == wpId
+                if (isStaticWallpaperCacheFresh(
+                        wpId = wpId,
+                        savedWpId = sp.getInt(KEY_WP_ID, Int.MIN_VALUE),
+                        savedCacheVer = sp.getInt(KEY_WP_CACHE_VER, 0),
+                        cacheExists = cacheFile.isFile && cacheFile.length() > 0L,
+                    )
                 ) {
                     return@Thread
                 }
@@ -537,54 +598,84 @@ object AppBackground {
                 val maxDim = targetMaxDimensionPx(appCtx)
                 var fetched: Bitmap? = null
                 var ownsFetched = false
+                var fetchSource = "none"
+                var origNewer = false
 
-                // 路径 1：系统允许免权读取 WallpaperManager.drawable / peekDrawable
-                val direct = runCatching {
-                    (wm.drawable as? BitmapDrawable)?.bitmap
-                        ?: (wm.peekDrawable() as? BitmapDrawable)?.bitmap
-                }.getOrNull()
-                if (direct != null && !direct.isRecycled) {
-                    fetched = scaleBitmapToMax(direct, maxDim)
-                    ownsFetched = fetched !== direct
-                }
-
-                // 路径 2：尝试已有 root（或用户主动选择时探测 root）快照系统当前用户壁纸文件
+                // 路径 1：有 root 时优先直接读取当前用户壁纸文件（避免受限 WallpaperManager 返回旧/默认图）
                 val tmpWp = File(dir, FILE_WP_TMP)
-                if (fetched == null && !tmpWp.absolutePath.contains('\'')) {
-                    if (allowRootProbe) RootShell.retryNow()
-                    val hasRoot = if (allowRootProbe) RootShell.isAvailable() else RootShell.binary() != null
-                    if (hasRoot) {
-                        val myUid = Process.myUid()
-                        val userId = myUid / 100000
-                        val p = tmpWp.absolutePath
-                        val cmd = "for s in /data/system/users/$userId/wallpaper " +
-                            "/data/system/users/$userId/wallpaper_orig; do " +
-                            "if [ -s \"\$s\" ]; then cat \"\$s\" > '$p' && chown $myUid:$myUid '$p' " +
-                            "&& chmod 600 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; done; exit 1"
+                if (allowRootProbe) RootShell.retryNow()
+                val hasRoot = if (allowRootProbe) RootShell.isAvailable() else RootShell.binary() != null
+                if (hasRoot && !tmpWp.absolutePath.contains('\'')) {
+                    val myUid = Process.myUid()
+                    val userId = myUid / 100000
+                    val p = tmpWp.absolutePath
+                    val origPath = "/data/system/users/$userId/wallpaper_orig"
+                    val cropPath = "/data/system/users/$userId/wallpaper"
+                    origNewer = RootShell.execExit(
+                        "[ -s '$origPath' ] && [ -s '$cropPath' ] && [ '$origPath' -nt '$cropPath' ]"
+                    ) == 0
+                    for (src in selectRootWallpaperCandidates(userId, origNewer)) {
+                        runCatching { tmpWp.delete() }
+                        val cmd = "if [ -s '$src' ]; then cat '$src' > '$p' && (chown $myUid:$myUid '$p' 2>/dev/null || true) " +
+                            "&& chmod 644 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; exit 1"
                         if (RootShell.execExit(cmd) == 0 && tmpWp.isFile && tmpWp.length() > 0L) {
-                            fetched = decodeDownsampledBitmap(tmpWp, maxDim)
-                            ownsFetched = fetched != null
+                            val decoded = decodeDownsampledBitmap(tmpWp, maxDim)
+                            if (decoded != null) {
+                                fetched = decoded
+                                ownsFetched = true
+                                fetchSource = "root:$src"
+                                break
+                            }
                         }
+                    }
+                    if (fetched == null) {
+                        val diag = RootShell.exec("ls -la /data/system/users/$userId/wallpaper* 2>/dev/null")
+                            ?.trim()
+                            ?.take(300)
+                        AppLog.i("AppBackground", "root wallpaper read failed (wpId=$wpId, origNewer=$origNewer, ls=$diag)")
                     }
                 }
                 runCatching { tmpWp.delete() }
+
+                // 路径 2：无 root 兜底仅使用 peekDrawable()（绝不调用会静默返回默认内置图的 wm.drawable）
+                if (fetched == null) {
+                    val direct = runCatching { (wm.peekDrawable() as? BitmapDrawable)?.bitmap }.getOrNull()
+                    if (direct != null && !direct.isRecycled) {
+                        fetched = scaleBitmapToMax(direct, maxDim)
+                        ownsFetched = fetched !== direct
+                        fetchSource = "peekDrawable"
+                    }
+                }
 
                 if (fetched != null) {
                     val tmpNew = File(dir, FILE_WP_NEW)
                     try {
                         if (saveBitmapAtomically(fetched, tmpNew, cacheFile)) {
-                            sp.edit().putInt(KEY_WP_ID, wpId).commit()
+                            sp.edit()
+                                .putInt(KEY_WP_ID, wpId)
+                                .putInt(KEY_WP_CACHE_VER, WP_CACHE_VER)
+                                .commit()
                             clearBitmapCache()
                             bumpRevision(appCtx)
                             changed = true
+                            AppLog.i("AppBackground", "synced static wallpaper via $fetchSource (wpId=$wpId, origNewer=$origNewer)")
                         }
                     } finally {
                         runCatching { tmpNew.delete() }
                         if (ownsFetched) runCatching { fetched.recycle() }
                     }
+                } else {
+                    if (cacheFile.exists() || sp.contains(KEY_WP_ID) || sp.contains(KEY_WP_CACHE_VER)) {
+                        runCatching { cacheFile.delete() }
+                        sp.edit().remove(KEY_WP_ID).remove(KEY_WP_CACHE_VER).commit()
+                        clearBitmapCache()
+                        bumpRevision(appCtx)
+                        changed = true
+                    }
+                    AppLog.i("AppBackground", "no readable static wallpaper (wpId=$wpId, hasRoot=$hasRoot); using live wallpaper window")
                 }
-            } catch (_: Throwable) {
-                // 动态壁纸或受限设备静默退回 FLAG_SHOW_WALLPAPER 实时显示
+            } catch (t: Throwable) {
+                AppLog.w("AppBackground", "refreshSystemWallpaperAsync failed: $t")
             } finally {
                 val cbs = ArrayList(pendingWpCallbacks)
                 pendingWpCallbacks.clear()

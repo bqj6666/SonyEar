@@ -61,12 +61,17 @@ class PrefsProvider : ContentProvider() {
         val ctx = requireNotNull(context)
         HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         if (mode != "r") throw SecurityException("Icon is read-only")
-        if (uri.lastPathSegment != "sony_icon") return super.openFile(uri, mode)
-        val file = IconStore.effectiveFile(ctx) ?: return null
+        val file = when (uri.lastPathSegment) {
+            "sony_icon" -> IconStore.effectiveFile(ctx)
+            "sony_icon_left" -> IconStore.effectiveLeftFile(ctx)
+            "sony_icon_right" -> IconStore.effectiveRightFile(ctx)
+            "sony_icon_case" -> IconStore.effectiveCaseFile(ctx)
+            else -> return super.openFile(uri, mode)
+        } ?: return null
         return try {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         } catch (t: Throwable) {
-            Log.w(TAG, "openFile sony_icon failed: $t")
+            Log.w(TAG, "openFile ${uri.lastPathSegment} failed: $t")
             null
         }
     }
@@ -180,12 +185,16 @@ class PrefsProvider : ContentProvider() {
         row("iconVer", IconStore.version(ctx))
         row("officialEnabled", if (sp.getBoolean("feat_official_panel", true)) 1 else 0)
         row("selfDrawPanel", if (sp.getBoolean("feat_detail_anc_selfdraw", true)) 1 else 0)
+        row("untetheredHeader", if (sp.getBoolean(BluetoothMetadataBridge.PREF_UNTETHERED_HEADER, true)) 1 else 0)
         return cursor
     }
 
     override fun getType(uri: Uri): String {
-        HookIpc.enforceCaller(requireNotNull(context))
-        return "vnd.android.cursor.item/vnd.sonyear.pref"
+        HookIpc.enforceCaller(requireNotNull(context), allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
+        return when (uri.lastPathSegment) {
+            "sony_icon", "sony_icon_left", "sony_icon_right", "sony_icon_case" -> "image/png"
+            else -> "vnd.android.cursor.item/vnd.sonyear.pref"
+        }
     }
 
     override fun getTypeAnonymous(uri: Uri): String? = null

@@ -24,16 +24,36 @@ object IconStore {
 
     const val CUSTOM_FILE_NAME = "sony_custom_icon.png"
     const val CLOUD_FILE_NAME = "sony_cloud_icon.png"
+    const val CLOUD_LEFT_FILE_NAME = "sony_cloud_left.png"
+    const val CLOUD_RIGHT_FILE_NAME = "sony_cloud_right.png"
+    const val FALLBACK_LEFT_FILE_NAME = "sony_fallback_left.png"
+    const val FALLBACK_RIGHT_FILE_NAME = "sony_fallback_right.png"
+    const val FALLBACK_CASE_FILE_NAME = "sony_fallback_case.png"
     const val CLOUD_URL_KEY = "cloud_icon_url"
+    const val CLOUD_LEFT_URL_KEY = "cloud_left_icon_url"
+    const val CLOUD_RIGHT_URL_KEY = "cloud_right_icon_url"
+    const val FALLBACK_ICON_VER_KEY = "fallback_icon_ver"
+    const val FALLBACK_ICON_VER = 1
     const val KEY_VER = "icon_ver"
     const val URI = "content://io.github.bqj6666.sonyear.prefs/sony_icon"
+    const val LEFT_URI = "content://io.github.bqj6666.sonyear.prefs/sony_icon_left"
+    const val RIGHT_URI = "content://io.github.bqj6666.sonyear.prefs/sony_icon_right"
+    const val CASE_URI = "content://io.github.bqj6666.sonyear.prefs/sony_icon_case"
     const val MAX_BYTES = 1024 * 1024
+
+    private val fallbackLock = Any()
 
     @JvmStatic
     fun customFile(ctx: Context): File = File(ctx.filesDir, CUSTOM_FILE_NAME)
 
     @JvmStatic
     fun cloudFile(ctx: Context): File = File(ctx.filesDir, CLOUD_FILE_NAME)
+
+    @JvmStatic
+    fun cloudLeftFile(ctx: Context): File = File(ctx.filesDir, CLOUD_LEFT_FILE_NAME)
+
+    @JvmStatic
+    fun cloudRightFile(ctx: Context): File = File(ctx.filesDir, CLOUD_RIGHT_FILE_NAME)
 
     /** Effective icon file served to the popup: user override takes priority over cloud artwork. */
     @JvmStatic
@@ -43,6 +63,63 @@ object IconStore {
         val cloud = cloudFile(ctx)
         if (cloud.exists() && cloud.length() > 0) return cloud
         return null
+    }
+
+    /** Effective left bud icon for 3-icon Untethered Headset headers: cloud art or neutral fallback PNG. */
+    @JvmStatic
+    fun effectiveLeftFile(ctx: Context): File? {
+        val cloud = cloudLeftFile(ctx)
+        if (cloud.exists() && cloud.length() > 0) return cloud
+        return ensureFallbackPng(ctx, FALLBACK_LEFT_FILE_NAME, R.drawable.ic_tws_left)
+    }
+
+    /** Effective right bud icon for 3-icon Untethered Headset headers: cloud art or neutral fallback PNG. */
+    @JvmStatic
+    fun effectiveRightFile(ctx: Context): File? {
+        val cloud = cloudRightFile(ctx)
+        if (cloud.exists() && cloud.length() > 0) return cloud
+        return ensureFallbackPng(ctx, FALLBACK_RIGHT_FILE_NAME, R.drawable.ic_tws_right)
+    }
+
+    /** Effective charging case icon for 3-icon Untethered Headset headers (neutral fallback PNG). */
+    @JvmStatic
+    fun effectiveCaseFile(ctx: Context): File? =
+        ensureFallbackPng(ctx, FALLBACK_CASE_FILE_NAME, R.drawable.ic_tws_case)
+
+    private fun ensureFallbackPng(ctx: Context, fileName: String, drawableRes: Int): File? {
+        synchronized(fallbackLock) {
+            return try {
+                val target = File(ctx.filesDir, fileName)
+                val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+                val verKey = "${FALLBACK_ICON_VER_KEY}_$fileName"
+                if (target.exists() && target.length() > 0 && sp.getInt(verKey, 0) == FALLBACK_ICON_VER) {
+                    return target
+                }
+                val drawable = ctx.getDrawable(drawableRes) ?: return null
+                val size = 256
+                val inset = 24
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val png = try {
+                    val canvas = android.graphics.Canvas(bmp)
+                    drawable.setBounds(inset, inset, size - inset, size - inset)
+                    drawable.draw(canvas)
+                    ByteArrayOutputStream().use { out ->
+                        if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                            throw IOException("Fallback PNG encoding failed")
+                        }
+                        out.toByteArray()
+                    }
+                } finally {
+                    bmp.recycle()
+                }
+                replaceLocal(target, png)
+                sp.edit().putInt(verKey, FALLBACK_ICON_VER).apply()
+                target
+            } catch (t: Throwable) {
+                Log.w(TAG, "ensureFallbackPng failed for $fileName", t)
+                null
+            }
+        }
     }
 
     @JvmStatic
@@ -58,12 +135,32 @@ object IconStore {
     }
 
     @JvmStatic
+    fun hasCloudLeft(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        return runCatching { cloudLeftFile(c).let { it.exists() && it.length() > 0 } }.getOrDefault(false)
+    }
+
+    @JvmStatic
+    fun hasCloudRight(ctx: Context?): Boolean {
+        val c = ctx ?: return false
+        return runCatching { cloudRightFile(c).let { it.exists() && it.length() > 0 } }.getOrDefault(false)
+    }
+
+    @JvmStatic
     fun version(ctx: Context?): Int =
         ctx?.getSharedPreferences("cfg", Context.MODE_PRIVATE)?.getInt(KEY_VER, 0) ?: 0
 
     @JvmStatic
     fun savedCloudUrl(ctx: Context?): String? =
         ctx?.getSharedPreferences("cfg", Context.MODE_PRIVATE)?.getString(CLOUD_URL_KEY, null)
+
+    @JvmStatic
+    fun savedCloudLeftUrl(ctx: Context?): String? =
+        ctx?.getSharedPreferences("cfg", Context.MODE_PRIVATE)?.getString(CLOUD_LEFT_URL_KEY, null)
+
+    @JvmStatic
+    fun savedCloudRightUrl(ctx: Context?): String? =
+        ctx?.getSharedPreferences("cfg", Context.MODE_PRIVATE)?.getString(CLOUD_RIGHT_URL_KEY, null)
 
     @JvmStatic
     fun saveCustom(ctx: Context?, png: ByteArray): Boolean {
@@ -97,17 +194,60 @@ object IconStore {
     @JvmStatic
     fun saveCloud(ctx: Context?, url: String, png: ByteArray): Boolean {
         val c = ctx ?: return false
+        return saveCloudAsset(c, cloudFile(c), CLOUD_URL_KEY, url, png, "cloud icon")
+    }
+
+    @JvmStatic
+    fun saveCloudLeft(ctx: Context?, url: String, png: ByteArray): Boolean {
+        val c = ctx ?: return false
+        return saveCloudAsset(c, cloudLeftFile(c), CLOUD_LEFT_URL_KEY, url, png, "cloud left icon")
+    }
+
+    @JvmStatic
+    fun saveCloudRight(ctx: Context?, url: String, png: ByteArray): Boolean {
+        val c = ctx ?: return false
+        return saveCloudAsset(c, cloudRightFile(c), CLOUD_RIGHT_URL_KEY, url, png, "cloud right icon")
+    }
+
+    @JvmStatic
+    fun clearCloudSideIcons(ctx: Context?) {
+        val c = ctx ?: return
+        runCatching {
+            val leftExisted = cloudLeftFile(c).delete()
+            val rightExisted = cloudRightFile(c).delete()
+            val sp = c.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            val hadUrls = sp.contains(CLOUD_LEFT_URL_KEY) || sp.contains(CLOUD_RIGHT_URL_KEY)
+            if (leftExisted || rightExisted || hadUrls) {
+                sp.edit()
+                    .remove(CLOUD_LEFT_URL_KEY)
+                    .remove(CLOUD_RIGHT_URL_KEY)
+                    .apply()
+                if (leftExisted || rightExisted) {
+                    bump(c)
+                }
+            }
+        }
+    }
+
+    private fun saveCloudAsset(
+        ctx: Context,
+        target: File,
+        urlKey: String,
+        url: String,
+        png: ByteArray,
+        label: String,
+    ): Boolean {
         if (png.isEmpty() || png.size > MAX_BYTES) return false
         return try {
-            replaceLocal(cloudFile(c), png)
-            c.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
-                .putString(CLOUD_URL_KEY, url)
+            replaceLocal(target, png)
+            ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE).edit()
+                .putString(urlKey, url)
                 .apply()
-            bump(c)
-            Log.i(TAG, "cloud icon saved: ${png.size}B ver=${version(c)}")
+            bump(ctx)
+            Log.i(TAG, "$label saved: ${png.size}B ver=${version(ctx)}")
             true
         } catch (t: Throwable) {
-            Log.e(TAG, "saveCloud failed", t)
+            Log.e(TAG, "$label save failed", t)
             false
         }
     }
