@@ -45,6 +45,12 @@
         <activity android:name=".ConnectLogActivity" android:exported="false" />
         <activity android:name=".ManualConnectActivity" android:exported="false" />
         <activity android:name=".TandemDebugActivity" android:exported="false" />
+        <activity
+            android:name=".ConnectionQualityDialogActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SonyEar.DialogHost" />
 
         <provider
             android:name=".PrefsProvider"

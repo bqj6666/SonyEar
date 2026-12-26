@@ -924,6 +924,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             ox = (myLoc[0] - srcLoc[0]).toFloat()
             oy = (myLoc[1] - srcLoc[1]).toFloat()
         }
+        var bgPendingLayout = false
         captureDepth++
         try {
             blurNode.setPosition(0, 0, nodeW, nodeH)
@@ -932,23 +933,27 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
                 rec.scale(1f / scale, 1f / scale)
                 val bgHost = rootView?.findViewById<AppBackgroundView>(R.id.m3_app_bg_host)
                 if (bgHost != null && bgHost.hasBitmap() && !isAncestorOf(source, bgHost)) {
-                    val bgX: Float
-                    val bgY: Float
-                    if (useManualOffset) {
-                        source.getLocationInWindow(myLoc)
-                        bgHost.getLocationInWindow(srcLoc)
-                        bgX = ox + (myLoc[0] - srcLoc[0]).toFloat()
-                        bgY = oy + (myLoc[1] - srcLoc[1]).toFloat()
+                    if (bgHost.width <= 0 || bgHost.height <= 0) {
+                        bgPendingLayout = true
                     } else {
-                        getLocationInWindow(myLoc)
-                        bgHost.getLocationInWindow(srcLoc)
-                        bgX = (myLoc[0] - srcLoc[0]).toFloat()
-                        bgY = (myLoc[1] - srcLoc[1]).toFloat()
+                        val bgX: Float
+                        val bgY: Float
+                        if (useManualOffset) {
+                            source.getLocationInWindow(myLoc)
+                            bgHost.getLocationInWindow(srcLoc)
+                            bgX = ox + (myLoc[0] - srcLoc[0]).toFloat()
+                            bgY = oy + (myLoc[1] - srcLoc[1]).toFloat()
+                        } else {
+                            getLocationInWindow(myLoc)
+                            bgHost.getLocationInWindow(srcLoc)
+                            bgX = (myLoc[0] - srcLoc[0]).toFloat()
+                            bgY = (myLoc[1] - srcLoc[1]).toFloat()
+                        }
+                        val bgSave = rec.save()
+                        rec.translate(-bgX, -bgY)
+                        bgHost.draw(rec)
+                        rec.restoreToCount(bgSave)
                     }
-                    val bgSave = rec.save()
-                    rec.translate(-bgX, -bgY)
-                    bgHost.draw(rec)
-                    rec.restoreToCount(bgSave)
                 } else if (fallbackSurfaceColor != 0) {
                     rec.drawColor(fallbackSurfaceColor)
                 }
@@ -957,8 +962,14 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             } finally {
                 blurNode.endRecording()
             }
-            hasCapturedNode = true
-            backdropDirty = false
+            if (bgPendingLayout) {
+                hasCapturedNode = true
+                backdropDirty = true
+                postInvalidateOnAnimation()
+            } else {
+                hasCapturedNode = true
+                backdropDirty = false
+            }
         } catch (_: Throwable) {
             hasCapturedNode = false
         } finally {
@@ -997,6 +1008,9 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
                 bgHost != null &&
                 bgHost.hasBitmap()
             ) {
+                if (bgHost.width <= 0 || bgHost.height <= 0) {
+                    postInvalidateOnAnimation()
+                }
                 getLocationInWindow(myLoc)
                 bgHost.getLocationInWindow(srcLoc)
                 lastWindowX = myLoc[0]

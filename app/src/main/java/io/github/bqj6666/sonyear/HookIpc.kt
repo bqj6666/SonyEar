@@ -36,6 +36,26 @@ internal object HookIpc {
         }
     }
 
+    fun isPackageUid(context: Context, uid: Int, pkg: String): Boolean =
+        matchesPackageUid(uid, pkg) { p ->
+            @Suppress("DEPRECATION")
+            context.packageManager.getApplicationInfo(p, 0).uid
+        }
+
+    internal fun matchesPackageUid(
+        uid: Int,
+        pkg: String,
+        installedUid: (String) -> Int,
+    ): Boolean {
+        if (uid < 0) return false
+        return try {
+            val targetUid = installedUid(pkg)
+            targetUid >= 0 && (uid % 100000) == (targetUid % 100000)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     internal fun allows(
         uid: Int,
         ownUid: Int,

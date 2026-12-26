@@ -1,7 +1,9 @@
 package io.github.bqj6666.sonyear
 
+import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -52,6 +54,7 @@ class DeviceSettingsProviderService : Service() {
             device: DeviceInfo?,
             callback: IDeviceSettingsListener?,
         ) {
+            val callerUid = Binder.getCallingUid()
             HookIpc.enforceCaller(
                 this@DeviceSettingsProviderService,
                 allowSettings = true,
@@ -60,12 +63,14 @@ class DeviceSettingsProviderService : Service() {
             )
             val cb = callback ?: return
             val addr = device?.bluetoothAddress?.trim()?.uppercase().orEmpty()
-            val entry = ListenerEntry(addr, cb, cb.asBinder())
-            listeners.removeAll { it.binder == entry.binder }
-            listeners.add(entry)
             val ctx = appCtx ?: this@DeviceSettingsProviderService
             val token = Binder.clearCallingIdentity()
             try {
+                val isSystemUi = HookIpc.isPackageUid(this@DeviceSettingsProviderService, callerUid, HookIpc.SYSTEM_UI)
+                val entry = ListenerEntry(addr, cb, cb.asBinder(), isSystemUi = isSystemUi)
+                listeners.removeAll { it.binder == entry.binder }
+                listeners.add(entry)
+                AppLog.i("DevSetProv", "register caller=${if (isSystemUi) "systemui" else "settings"} addr=$addr")
                 // Queue an immediate forced push so DeviceSettingServiceConnection.waitUntilNonOptionalProviderReady() resolves.
                 pushExecutor.execute { pushToListener(ctx, entry, force = true) }
             } finally {
@@ -101,9 +106,12 @@ class DeviceSettingsProviderService : Service() {
             val token = Binder.clearCallingIdentity()
             try {
                 val reqAddr = device?.bluetoothAddress?.trim()?.uppercase()
-                val connAddr = SonyEngineManager.state.value.connectedDevice?.address?.trim()?.uppercase()
+                val s = SonyEngineManager.state.value
+                val connAddr = s.connectedDevice?.address?.trim()?.uppercase()
                 if (connAddr == null) return
-                if (!reqAddr.isNullOrEmpty() && reqAddr != connAddr) return
+                val reqName = if (!reqAddr.isNullOrEmpty() && reqAddr != connAddr) remoteNameFor(reqAddr) else null
+                val connName = s.connectedDevice?.name ?: s.deviceInfo.modelName
+                if (!DeviceSettingsCore.matchesDeviceAddress(reqAddr, connAddr, reqName, connName)) return
                 when (settingId) {
                     DeviceSettingId.DEVICE_SETTING_ID_ANC -> {
                         val toggle = params.preferenceState as? MultiTogglePreferenceState ?: return
@@ -147,6 +155,7 @@ class DeviceSettingsProviderService : Service() {
             val address: String,
             val listener: IDeviceSettingsListener,
             val binder: IBinder,
+            val isSystemUi: Boolean = false,
             @Volatile var lastSignature: String? = null,
         )
 
@@ -158,6 +167,12 @@ class DeviceSettingsProviderService : Service() {
         @Volatile private var cachedDensity = 0f
         @Volatile private var cachedIcons: List<Bitmap>? = null
         private val cachedMonoIcons = ConcurrentHashMap<Int, Bitmap>()
+
+        @Suppress("DEPRECATION")
+        @SuppressLint("MissingPermission")
+        private fun remoteNameFor(addr: String): String? = runCatching {
+            BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)?.name
+        }.getOrNull()
 
         @JvmStatic
         fun notifyStateChanged() {
@@ -174,7 +189,11 @@ class DeviceSettingsProviderService : Service() {
             if (!listeners.contains(entry)) return
             val s = SonyEngineManager.state.value
             val connAddr = s.connectedDevice?.address?.trim()?.uppercase()
-            val matches = connAddr != null && (entry.address.isEmpty() || connAddr == entry.address)
+            val reqName = if (entry.address.isNotEmpty() && entry.address != connAddr) {
+                remoteNameFor(entry.address)
+            } else null
+            val connName = s.connectedDevice?.name ?: s.deviceInfo.modelName
+            val matches = DeviceSettingsCore.matchesDeviceAddress(entry.address, connAddr, reqName, connName)
             val ready = matches && s.capabilitiesKnown
             val ancSupported = matches && SonyEngineManager.supportsFeature(s, HeadphoneFeature.NOISE_CONTROL)
             val ancUiMode = if (matches) SonyAncModel.toUiMode(s.noiseControlState.controlMode) else -1
@@ -194,7 +213,7 @@ class DeviceSettingsProviderService : Service() {
                 DeviceSettingsConfigService.isSonyAddressOrBondedName(ctx, entry.address, connAddr)
             val langTag = Lang.resolveKind(ctx).name
 
-            val sig = DeviceSettingsCore.providerStateSignature(
+            val baseSig = DeviceSettingsCore.providerStateSignature(
                 connected = matches,
                 ready = ready,
                 ancSupported = ancSupported,
@@ -213,6 +232,7 @@ class DeviceSettingsProviderService : Service() {
                 isSonyTarget = isSonyTarget,
                 langTag = langTag,
             )
+            val sig = "${if (entry.isSystemUi) "sysui" else "cfg"}|$baseSig"
             if (!force && sig == entry.lastSignature) return
 
             val settings = runCatching {
@@ -234,6 +254,7 @@ class DeviceSettingsProviderService : Service() {
                     cqEnabled = cqEnabled,
                     cqSwitching = cqSwitching,
                     isSonyTarget = isSonyTarget,
+                    ancOnly = entry.isSystemUi,
                 )
             }.getOrElse { err ->
                 Log.w(TAG, "buildSettingsFor failed (force=$force): $err")
@@ -243,6 +264,10 @@ class DeviceSettingsProviderService : Service() {
             try {
                 entry.listener.onDeviceSettingsChanged(settings)
                 entry.lastSignature = sig
+                AppLog.i(
+                    "DevSetProv",
+                    "push caller=${if (entry.isSystemUi) "systemui" else "settings"} force=$force matches=$matches ready=$ready ids=${settings.map { it.settingId }}",
+                )
             } catch (err: DeadObjectException) {
                 Log.d(TAG, "listener binder dead, pruning: $err")
                 listeners.remove(entry)
@@ -272,8 +297,9 @@ class DeviceSettingsProviderService : Service() {
             cqEnabled: Boolean,
             cqSwitching: Boolean,
             isSonyTarget: Boolean,
+            ancOnly: Boolean = false,
         ): List<DeviceSetting> {
-            val result = ArrayList<DeviceSetting>(6)
+            val result = ArrayList<DeviceSetting>(if (ancOnly) 1 else 6)
 
             val snapshot = DeviceSettingsCore.AncSnapshot(
                 connected = matches,
@@ -302,6 +328,8 @@ class DeviceSettingsProviderService : Service() {
                     result.add(DeviceSetting(DeviceSettingId.DEVICE_SETTING_ID_ANC, pref))
                 }
             }
+
+            if (ancOnly) return result
 
             if (matches && ready && supportsAmbient && ancUiMode == SonyAncModel.UI_MODE_AMBIENT) {
                 val voicePref = ActionSwitchPreference(
@@ -346,12 +374,12 @@ class DeviceSettingsProviderService : Service() {
                     else -> ControlPanel.connectionQualityLabel(ctx, cqMode)
                 }
                 val cqAction = if (cqEnabled) {
-                    val toggleIntent = Intent(ctx, NotifActionReceiver::class.java)
-                        .setAction(NotifActionReceiver.ACTION_TOGGLE_CONN_QUALITY)
-                    val pi = PendingIntent.getBroadcast(
+                    val dialogIntent = Intent(ctx, ConnectionQualityDialogActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val pi = PendingIntent.getActivity(
                         ctx,
                         REQ_TOGGLE_CONN_QUALITY,
-                        toggleIntent,
+                        dialogIntent,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                     )
                     DeviceSettingPendingIntentAction(pi)

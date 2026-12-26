@@ -37,7 +37,7 @@ class PrefsProvider : ContentProvider() {
         val ctx = requireNotNull(context)
         val key = uri.lastPathSegment ?: return null
         if (key == "wallpaper_commit") {
-            HookIpc.enforceCaller(ctx, allowSettings = false, allowSoundConnect = false, allowSystemUi = true)
+            HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
             val wpId = uri.getQueryParameter("wpId")?.toIntOrNull() ?: 0
             val token = Binder.clearCallingIdentity()
             val ok = try {
@@ -78,7 +78,7 @@ class PrefsProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val ctx = requireNotNull(context)
         if (uri.lastPathSegment == "wallpaper_cache") {
-            HookIpc.enforceCaller(ctx, allowSettings = false, allowSoundConnect = false, allowSystemUi = true)
+            HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
             if (mode != "w" && mode != "wt") throw SecurityException("Wallpaper staging is write-only")
             val token = Binder.clearCallingIdentity()
             return try {
@@ -110,10 +110,12 @@ class PrefsProvider : ContentProvider() {
         val ctx = requireNotNull(context)
         val isHandover = arg == HeadsetReceiver.ACTION_OFFICIAL_LEASE_ACQUIRE ||
             arg == HeadsetReceiver.ACTION_OFFICIAL_LEASE_RELEASE
+        val isSysUiPong = arg == EnvProbe.ACTION_SYSTEMUI_PONG
         HookIpc.enforceCaller(
             ctx,
             allowSettings = false,
             allowSoundConnect = isHandover,
+            allowSystemUi = isSysUiPong,
         )
         require(method == HookIpc.EVENT && isAllowedHookEvent(arg)) { "Unknown hook event: $arg" }
         val action = requireNotNull(arg)
@@ -202,6 +204,7 @@ class PrefsProvider : ContentProvider() {
         row("connQualityMode", s.connectionQualityMode?.name ?: "")
         row("connQualityEnabled", if (s.connectionQualityEnabled != false) 1 else 0)
         row("connQualitySwitching", if (s.connectionQualitySwitching) 1 else 0)
+        row("leaEnabled", if (DeviceSettingsCore.isLeAudioEnabled(s.leaState.enabled)) 1 else 0)
         row("formFactor", bat.formFactor)
         row("battSingle", bat.single)
         row("battLeft", bat.left)
@@ -238,6 +241,7 @@ class PrefsProvider : ContentProvider() {
 
         private val BROADCAST_EVENTS = setOf(
             EnvProbe.ACTION_FASTPAIR_PONG,
+            EnvProbe.ACTION_SYSTEMUI_PONG,
             ACTION_FP_CONNECTED,
             ACTION_LE_ADDR_FOUND,
         )

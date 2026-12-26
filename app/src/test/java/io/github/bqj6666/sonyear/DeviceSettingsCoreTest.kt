@@ -98,6 +98,40 @@ class DeviceSettingsCoreTest {
     }
 
     @Test
+    fun shouldServeConfig_respectsOfficialAndSettingsSelfDrawFlags() {
+        assertFalse(DeviceSettingsCore.shouldServeConfig(officialEnabled = false, selfDrawPanel = false, isSettingsCaller = false))
+        assertFalse(DeviceSettingsCore.shouldServeConfig(officialEnabled = false, selfDrawPanel = true, isSettingsCaller = true))
+        assertFalse(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = true, isSettingsCaller = true))
+        assertTrue(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = false, isSettingsCaller = true))
+        assertTrue(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = true, isSettingsCaller = false))
+        assertTrue(DeviceSettingsCore.shouldServeConfig(officialEnabled = true, selfDrawPanel = false, isSettingsCaller = false))
+    }
+
+    @Test
+    fun matchesDeviceAddress_handlesExactBlankAndDualModeAliasNames() {
+        assertFalse(DeviceSettingsCore.matchesDeviceAddress("AA:BB:CC:DD:EE:FF", null))
+        assertFalse(DeviceSettingsCore.matchesDeviceAddress("AA:BB:CC:DD:EE:FF", ""))
+        assertTrue(DeviceSettingsCore.matchesDeviceAddress("", "AA:BB:CC:DD:EE:FF"))
+        assertTrue(DeviceSettingsCore.matchesDeviceAddress("aa:bb:cc:dd:ee:ff", "AA:BB:CC:DD:EE:FF"))
+        assertTrue(
+            DeviceSettingsCore.matchesDeviceAddress(
+                requestedAddr = "11:22:33:44:55:66",
+                connectedAddr = "AA:BB:CC:DD:EE:FF",
+                requestedName = "WF-1000XM5",
+                connectedName = "wf-1000xm5",
+            ),
+        )
+        assertFalse(
+            DeviceSettingsCore.matchesDeviceAddress(
+                requestedAddr = "11:22:33:44:55:66",
+                connectedAddr = "AA:BB:CC:DD:EE:FF",
+                requestedName = "WH-1000XM5",
+                connectedName = "WF-1000XM5",
+            ),
+        )
+    }
+
+    @Test
     fun buildConfig_placesAncAndPanelAfterActionButtonsWithCleanEndpoints() {
         val cfg = DeviceSettingsCore.buildConfig(
             appPackage = HookIpc.APP,
@@ -417,5 +451,39 @@ class DeviceSettingsCoreTest {
             isActive = false,
             isAllowedChangingState = false,
         )
+    }
+
+    @Test
+    fun isLeAudioEnabled_detectsEnabledStringsCaseInsensitively() {
+        assertFalse(DeviceSettingsCore.isLeAudioEnabled(null))
+        assertFalse(DeviceSettingsCore.isLeAudioEnabled(""))
+        assertFalse(DeviceSettingsCore.isLeAudioEnabled("DISABLE"))
+        assertFalse(DeviceSettingsCore.isLeAudioEnabled("OFF"))
+        assertTrue(DeviceSettingsCore.isLeAudioEnabled("ENABLE"))
+        assertTrue(DeviceSettingsCore.isLeAudioEnabled("enable_le_audio"))
+    }
+
+    @Test
+    fun connectionQualityConfirmMessage_includesRebootAndConditionalLc3Warning() {
+        val zhNoLc3 = DeviceSettingsCore.connectionQualityConfirmMessage("稳定连接优先", false, Lang.Kind.ZH_CN)
+        assertTrue(zhNoLc3.contains("重启"))
+        assertFalse(zhNoLc3.contains("LC3"))
+
+        val zhWithLc3 = DeviceSettingsCore.connectionQualityConfirmMessage("声音质量优先", true, Lang.Kind.ZH_CN)
+        assertTrue(zhWithLc3.contains("重启"))
+        assertTrue(zhWithLc3.contains("LC3"))
+        assertTrue(zhWithLc3.contains("自动关闭"))
+
+        val twWithLc3 = DeviceSettingsCore.connectionQualityConfirmMessage("聲音品質優先", true, Lang.Kind.ZH_TW)
+        assertTrue(twWithLc3.contains("重新啟動"))
+        assertTrue(twWithLc3.contains("LC3"))
+
+        val enNoLc3 = DeviceSettingsCore.connectionQualityConfirmMessage("Stable connection", false, Lang.Kind.EN)
+        assertTrue(enNoLc3.contains("reboot"))
+        assertFalse(enNoLc3.contains("LC3"))
+
+        val enWithLc3 = DeviceSettingsCore.connectionQualityConfirmMessage("Sound quality", true, Lang.Kind.EN)
+        assertTrue(enWithLc3.contains("reboot"))
+        assertTrue(enWithLc3.contains("LC3"))
     }
 }

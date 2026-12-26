@@ -99,10 +99,18 @@ class HearableSliceProvider : SliceProvider() {
         }
 
         private fun buildLocal(ctx: Context, sliceUri: Uri): Slice? {
+            SonyEngineManager.ensureStarted(ctx)
+            AncBridge.bind(ctx)
             val address = sliceUri.getQueryParameter("address")
             val name = sliceUri.getQueryParameter("name")
             SonyDeviceMatcher.loadPersisted(ctx)
-            if (!SonyDeviceMatcher.isSony(address = address, name = name)) return null
+            val isSony = SonyDeviceMatcher.isSony(address = address, name = name) ||
+                (!address.isNullOrBlank() && DeviceSettingsConfigService.isSonyAddressOrBondedName(
+                    ctx,
+                    address.trim().uppercase(),
+                    SonyEngineManager.connectedAddress()?.trim()?.uppercase(),
+                ))
+            if (!isSony) return null
 
             val labels = SonyAncModel.modeNames(ctx)
             val cur = AncBridge.getCurrentMode()

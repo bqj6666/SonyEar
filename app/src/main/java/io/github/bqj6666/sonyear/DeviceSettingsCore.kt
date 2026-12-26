@@ -78,6 +78,41 @@ internal object DeviceSettingsCore {
         }
     }
 
+    /**
+     * Settings respects the user's self-draw panel preference even when Bluetooth metadata(25)
+     * is persisted on the device, while SystemUI Volume Panel still receives native ANC.
+     */
+    fun shouldServeConfig(
+        officialEnabled: Boolean,
+        selfDrawPanel: Boolean,
+        isSettingsCaller: Boolean,
+    ): Boolean {
+        if (!officialEnabled) return false
+        if (isSettingsCaller && selfDrawPanel) return false
+        return true
+    }
+
+    /**
+     * Matches requested Bluetooth address against the active Tandem connection,
+     * with a name fallback for dual-mode Classic/LE Audio address aliases.
+     */
+    fun matchesDeviceAddress(
+        requestedAddr: String?,
+        connectedAddr: String?,
+        requestedName: String? = null,
+        connectedName: String? = null,
+    ): Boolean {
+        if (connectedAddr.isNullOrBlank()) return false
+        if (requestedAddr.isNullOrBlank()) return true
+        if (requestedAddr.trim().equals(connectedAddr.trim(), ignoreCase = true)) return true
+        if (!requestedName.isNullOrBlank() && !connectedName.isNullOrBlank() &&
+            requestedName.trim().equals(connectedName.trim(), ignoreCase = true)
+        ) {
+            return true
+        }
+        return false
+    }
+
     fun buildConfig(
         appPackage: String,
         providerClassName: String,
@@ -229,4 +264,40 @@ internal object DeviceSettingsCore {
 
     fun mapSelectedIndexToUiMode(selectedIndex: Int): Int? =
         SonyAncModel.SUPPORTED_MODES.getOrNull(selectedIndex)
+
+    fun isLeAudioEnabled(leaEnabledState: String?): Boolean =
+        leaEnabledState?.contains("ENABLE", ignoreCase = true) == true
+
+    fun connectionQualityConfirmMessage(
+        modeLabel: String,
+        leAudioEnabled: Boolean,
+        kind: Lang.Kind,
+    ): String = when (kind) {
+        Lang.Kind.ZH_CN -> if (leAudioEnabled) {
+            "切换到「$modeLabel」将会使耳机重启并短暂断开连接。\n\n检测到当前已开启 LE Audio (LC3) 模式，切换连接质量后将会自动关闭 LC3。\n\n确定要继续吗？"
+        } else {
+            "切换到「$modeLabel」将会使耳机重启并短暂断开连接。\n\n确定要继续吗？"
+        }
+        Lang.Kind.ZH_TW -> if (leAudioEnabled) {
+            "切換至「$modeLabel」將會使耳機重新啟動並短暫斷開連線。\n\n偵測到目前已開啟 LE Audio (LC3) 模式，切換連線品質後將會自動關閉 LC3。\n\n確定要繼續嗎？"
+        } else {
+            "切換至「$modeLabel」將會使耳機重新啟動並短暫斷開連線。\n\n確定要繼續嗎？"
+        }
+        Lang.Kind.EN -> if (leAudioEnabled) {
+            "Switching to \"$modeLabel\" will reboot your headset and temporarily disconnect it.\n\nLE Audio (LC3) is currently enabled and will be turned off automatically.\n\nContinue?"
+        } else {
+            "Switching to \"$modeLabel\" will reboot your headset and temporarily disconnect it.\n\nContinue?"
+        }
+    }
+
+    fun connectionQualityConfirmMessage(
+        ctx: android.content.Context,
+        modeLabel: String,
+        leAudioEnabled: Boolean,
+    ): String = Lang.t(
+        ctx,
+        connectionQualityConfirmMessage(modeLabel, leAudioEnabled, Lang.Kind.ZH_CN),
+        connectionQualityConfirmMessage(modeLabel, leAudioEnabled, Lang.Kind.ZH_TW),
+        connectionQualityConfirmMessage(modeLabel, leAudioEnabled, Lang.Kind.EN),
+    )
 }

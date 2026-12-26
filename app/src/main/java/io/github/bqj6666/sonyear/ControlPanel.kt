@@ -52,6 +52,7 @@ object ControlPanel {
         val connQualityMode: String = "",
         val connQualityEnabled: Boolean = true,
         val connQualitySwitching: Boolean = false,
+        val leaEnabled: Boolean = false,
     )
 
     const val ROW_ANC = "sonyear_anc_row"

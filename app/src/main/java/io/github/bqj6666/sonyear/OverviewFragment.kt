@@ -1105,7 +1105,21 @@ class OverviewFragment : Fragment() {
                 Lang.t(act, "稳定连接优先", "穩定連線優先", "Priority on Stable Connection"),
             )
             showChoiceDialog(Lang.t(act, "连接质量", "連線品質", "Connection quality"), labels) {
-                SonyControlBridge.setConnectionQuality(opts[it])
+                val selected = opts.getOrNull(it) ?: return@showChoiceDialog
+                val cur = SonyEngineManager.state.value
+                if (cur.connectionQualitySwitching || cur.connectionQualityEnabled == false ||
+                    cur.connectionQualityMode == selected
+                ) {
+                    return@showChoiceDialog
+                }
+                val leAudioOn = DeviceSettingsCore.isLeAudioEnabled(cur.leaState.enabled)
+                val msg = DeviceSettingsCore.connectionQualityConfirmMessage(act, labels[it], leAudioOn)
+                showConfirmDialog(
+                    Lang.t(act, "确认切换连接质量？", "確認切換連線品質？", "Switch connection quality?"),
+                    msg,
+                    onConfirm = { SonyControlBridge.setConnectionQuality(selected) },
+                    onCancel = {},
+                )
             }
         }
         cqRow = cqR

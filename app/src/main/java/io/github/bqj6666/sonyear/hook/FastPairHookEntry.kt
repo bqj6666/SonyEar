@@ -62,10 +62,62 @@ class FastPairHookEntry {
         cur.use { if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow("_value")) == 1 else true }
     }.getOrDefault(true)
 
+    private val inSetMetaHook = ThreadLocal<Boolean>()
+    private val persistedMetaStateByAddr = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    @Volatile private var setMetaHooked = false
+
+    private fun hookSetMetadataInGms(module: XposedModule, cl: ClassLoader) {
+        if (setMetaHooked) return
+        runCatching {
+            val m = BluetoothDevice::class.java.getDeclaredMethod(
+                "setMetadata",
+                Int::class.javaPrimitiveType,
+                ByteArray::class.java,
+            )
+            module.hook(m).intercept { chain ->
+                val key = chain.args.getOrNull(0) as? Int
+                val value = chain.args.getOrNull(1) as? ByteArray
+                if (key == io.github.bqj6666.sonyear.BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS &&
+                    inSetMetaHook.get() != true
+                ) {
+                    val dev = chain.thisObject as? BluetoothDevice
+                    val addr = dev?.let { runCatching { it.address }.getOrNull() }
+                    val name = dev?.let { runCatching { it.name }.getOrNull() }
+                    if (dev != null && SonyDeviceMatcher.isSony(address = addr, name = name)) {
+                        inSetMetaHook.set(true)
+                        try {
+                            val officialEnabled = readFeatureToggle(cl, "feat_official_panel")
+                            if (officialEnabled) {
+                                val merged = io.github.bqj6666.sonyear.BluetoothMetadataBridge.buildPersistedFastPairFields(
+                                    original = value,
+                                    address = addr,
+                                    officialEnabled = true,
+                                )
+                                if (merged != null) {
+                                    Log.d(TAG, "[FastPairHook] merged DeviceSettings tags into GMS setMetadata(25) for $addr")
+                                    return@intercept chain.proceed(arrayOf(key, merged))
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            inSetMetaHook.set(false)
+                        }
+                    }
+                }
+                chain.proceed()
+            }
+            setMetaHooked = true
+            Log.d(TAG, "[FastPairHook] BluetoothDevice.setMetadata hooked in GMS")
+        }.onFailure {
+            Log.d(TAG, "[FastPairHook] hookSetMetadataInGms failed: $it")
+        }
+    }
+
     fun onGmsLoaded(module: XposedModule, cl: ClassLoader) {
         sGmsCl = cl
         sModule = module
         xlog("GMS loaded, classLoader=" + cl)
+        hookSetMetadataInGms(module, cl)
 
         // Hearable Controls（GFPS 消息组 0x08）官方链路基座：
         // 捕获官方 ANC 子模块实例 + 只对目标设备放开 Fast Pair 缓存门禁。
@@ -1684,6 +1736,53 @@ class FastPairHookEntry {
         return null
     }
 
+    private fun syncDeviceSettingsMetadataInGms(addr: String) {
+        val cl = sGmsCl ?: return
+        Thread({
+            if (inSetMetaHook.get() == true) return@Thread
+            inSetMetaHook.set(true)
+            try {
+                val adapter = BluetoothAdapter.getDefaultAdapter() ?: return@Thread
+                val dev = runCatching { adapter.getRemoteDevice(addr) }.getOrNull() ?: return@Thread
+                val officialEnabled = readFeatureToggle(cl, "feat_official_panel")
+                val getMetaM = BluetoothDevice::class.java.getDeclaredMethod("getMetadata", Int::class.javaPrimitiveType)
+                getMetaM.isAccessible = true
+                val original = runCatching {
+                    getMetaM.invoke(dev, io.github.bqj6666.sonyear.BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) as? ByteArray
+                }.getOrNull()
+                val updated = io.github.bqj6666.sonyear.BluetoothMetadataBridge.buildPersistedFastPairFields(
+                    original = original,
+                    address = addr,
+                    officialEnabled = officialEnabled,
+                )
+                if (updated == null) {
+                    persistedMetaStateByAddr[addr] = officialEnabled
+                    return@Thread
+                }
+                if (persistedMetaStateByAddr[addr] == officialEnabled) return@Thread
+                val setMetaM = BluetoothDevice::class.java.getDeclaredMethod(
+                    "setMetadata",
+                    Int::class.javaPrimitiveType,
+                    ByteArray::class.java,
+                )
+                setMetaM.isAccessible = true
+                val ok = setMetaM.invoke(
+                    dev,
+                    io.github.bqj6666.sonyear.BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS,
+                    updated,
+                ) as? Boolean
+                if (ok == true) {
+                    persistedMetaStateByAddr[addr] = officialEnabled
+                    Log.d(TAG, "[FastPairHook] persisted DeviceSettings metadata(25) for $addr (official=$officialEnabled)")
+                }
+            } catch (t: Throwable) {
+                Log.d(TAG, "[FastPairHook] syncDeviceSettingsMetadataInGms failed: $t")
+            } finally {
+                inSetMetaHook.set(false)
+            }
+        }, "SonyEar-GmsMetaSync").apply { isDaemon = true }.start()
+    }
+
     private fun sendLeAddr(addr: String) {
         try {
             if (!addr.matches(Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}"))) return
@@ -1691,6 +1790,7 @@ class FastPairHookEntry {
             // 这里汇聚已校验的 Sony 设备地址，
             // ACL 连接与 LE 扫描两条发现路径都会经过，且位于 60s 广播节流之前。
             HearableControlHook.setTargetAddress(addr)
+            syncDeviceSettingsMetadataInGms(addr)
             val now = System.currentTimeMillis()
             if (addr == sLastPushedAddr && now - sLastPushMs < 60000) return
             sLastPushedAddr = addr

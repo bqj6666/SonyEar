@@ -259,4 +259,67 @@ class BluetoothMetadataBridgeTest {
         assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battCase = 40)) != base)
         assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battSystem = 88)) != base)
     }
+
+    @Test
+    fun extractAndRemoveXmlTag_handlesMissingAndPresentTags() {
+        val raw = "<FOO>1</FOO><BAR>hello</BAR>"
+        assertEquals("1", BluetoothMetadataBridge.extractXmlTag(raw, "FOO"))
+        assertEquals("hello", BluetoothMetadataBridge.extractXmlTag(raw, "BAR"))
+        assertNull(BluetoothMetadataBridge.extractXmlTag(raw, "MISSING"))
+        assertEquals("<FOO>1</FOO>", BluetoothMetadataBridge.removeXmlTag(raw, "BAR"))
+        assertEquals(raw, BluetoothMetadataBridge.removeXmlTag(raw, "MISSING"))
+    }
+
+    @Test
+    fun buildPersistedFastPairFields_mergesCleansAndBoundsMetadata() {
+        val addr = "AC:80:0A:FE:23:AA"
+        val enabled = BluetoothMetadataBridge.buildPersistedFastPairFields(
+            original = "<OTHER>ok</OTHER>".toByteArray(),
+            address = addr,
+            officialEnabled = true,
+        )!!
+        val enabledXml = enabled.toString(Charsets.UTF_8)
+        assertTrue(enabledXml.contains("<OTHER>ok</OTHER>"))
+        assertTrue(enabledXml.contains("<${DeviceSettingsCore.KEY_META_PACKAGE}>${HookIpc.APP}</${DeviceSettingsCore.KEY_META_PACKAGE}>"))
+        assertTrue(enabledXml.contains("<${DeviceSettingsCore.KEY_META_CLASS}>${DeviceSettingsConfigService::class.java.name}</${DeviceSettingsCore.KEY_META_CLASS}>"))
+        assertTrue(enabledXml.contains("<${DeviceSettingsCore.KEY_META_ACTION}>${DeviceSettingsCore.ACTION_DEVICE_SETTINGS_CONFIG}</${DeviceSettingsCore.KEY_META_ACTION}>"))
+        assertTrue(enabledXml.contains("<${BluetoothMetadataBridge.KEY_HEARABLE_CONTROL_SLICE}>content://${HearableSliceProvider.AUTHORITY}/hearable"))
+
+        // Idempotent when already persisted.
+        assertNull(
+            BluetoothMetadataBridge.buildPersistedFastPairFields(
+                original = enabled,
+                address = addr,
+                officialEnabled = true,
+            ),
+        )
+
+        // Disabling removes only SonyEar tags and SonyEar slice URI.
+        val cleaned = BluetoothMetadataBridge.buildPersistedFastPairFields(
+            original = enabled,
+            address = addr,
+            officialEnabled = false,
+        )!!.toString(Charsets.UTF_8)
+        assertEquals("<OTHER>ok</OTHER>", cleaned)
+
+        // Disabling does NOT touch a third-party provider's metadata.
+        val thirdParty = "<${DeviceSettingsCore.KEY_META_PACKAGE}>com.google.android.gms</${DeviceSettingsCore.KEY_META_PACKAGE}><${BluetoothMetadataBridge.KEY_HEARABLE_CONTROL_SLICE}>content://com.google.android.gms.nearby.fastpair/hearable</${BluetoothMetadataBridge.KEY_HEARABLE_CONTROL_SLICE}>".toByteArray()
+        assertNull(
+            BluetoothMetadataBridge.buildPersistedFastPairFields(
+                original = thirdParty,
+                address = addr,
+                officialEnabled = false,
+            ),
+        )
+
+        // Respects Bluetooth metadata max length (2048 bytes).
+        val oversized = ("<PAD>" + "x".repeat(BluetoothMetadataBridge.METADATA_MAX_LENGTH) + "</PAD>").toByteArray()
+        assertNull(
+            BluetoothMetadataBridge.buildPersistedFastPairFields(
+                original = oversized,
+                address = addr,
+                officialEnabled = true,
+            ),
+        )
+    }
 }

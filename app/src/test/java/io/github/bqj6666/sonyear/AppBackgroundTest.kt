@@ -71,4 +71,15 @@ class AppBackgroundTest {
         assertTrue(AppBackground.windowBlurBehindPx(20, 3f) > 0)
         assertTrue(AppBackground.windowBlurBehindPx(999, 10f) <= M3Blur.MAX_BLUR_RADIUS_PX.toInt())
     }
+
+    @Test
+    fun effectiveLiveWallpaperBlurDp_fallsBackToCardBlurWhenBgBlurZero() {
+        assertEquals(0f, AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = false, cardBlurRadiusDp = 22), 0.01f)
+        assertEquals(18f, AppBackground.effectiveLiveWallpaperBlurDp(18, cardBlurEnabled = false, cardBlurRadiusDp = 22), 0.01f)
+        assertEquals(18f, AppBackground.effectiveLiveWallpaperBlurDp(18, cardBlurEnabled = true, cardBlurRadiusDp = 30), 0.01f)
+        val fallback22 = AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = true, cardBlurRadiusDp = 22)
+        assertEquals(14.3f, fallback22, 0.05f)
+        assertEquals(6f, AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = true, cardBlurRadiusDp = 1), 0.01f)
+        assertEquals(23.4f, AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = true, cardBlurRadiusDp = 99), 0.05f)
+    }
 }

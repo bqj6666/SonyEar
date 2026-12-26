@@ -18,17 +18,15 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 
 /**
- * 关于页（对齐 FxxkMoondrop 的 Material 3 Expressive 布局与弹窗交互）。
+ * 关于页（对齐 FxxkMoondrop 的 Material 3 Expressive 布局与精简文案）。
  *
- * - 顶部品牌卡：ScallopView 形变波浪圆 + 耳机图标 + 名称/副标题 + 信息 chip + 快捷动作按钮
- * - 项目与更新分组：更新日志（远端 tag 优先、离线 assets/CHANGELOG.md 兜底）、检查更新、源代码仓库
- * - 开源与致谢分组：GPLv3、Mercury000 / SonyPods、bqj6666 / FxxkMoondrop
- * - AOSP 双模式说明卡（免 Root 独立运行 + 可选 LSPosed 系统集成）
+ * - 顶部品牌卡：ScallopView 形变波浪圆 + 应用图标 + 名称/副标题 + 版本/许可 chip + 快捷按钮
+ * - 项目分组：更新日志、反馈问题、作者、致谢
+ * - 许可分组：开源许可（GNU GPL v3.0）
  */
 class AboutFragment : Fragment() {
 
     private val repoUrl = "https://github.com/bqj6666/SonyEar"
-    private var updateSubView: TextView? = null
 
     private fun dp(v: Int): Int = Math.round(requireContext().resources.displayMetrics.density * v)
 
@@ -55,46 +53,6 @@ class AboutFragment : Fragment() {
             act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         } catch (_: Exception) {
         }
-    }
-
-    private fun defaultUpdateSub(): String =
-        Lang.t("从 GitHub Releases 检查最新版本", "從 GitHub Releases 檢查最新版本", "Check latest GitHub release")
-
-    private fun currentUpdateSub(ctx: Context): String {
-        val pending = UpdateChecker.pendingUpdate(ctx)
-        if (pending != null) {
-            val label = pending.second.ifBlank { pending.first }
-            return Lang.t("发现新版本 $label", "發現新版本 $label", "Update available: $label")
-        }
-        val latest = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-            .getString("update_latest_tag", null)
-        return if (!latest.isNullOrBlank()) {
-            Lang.t("发现新版本 $latest", "發現新版本 $latest", "Update available: $latest")
-        } else {
-            defaultUpdateSub()
-        }
-    }
-
-    /** M3 段落卡：标题 + 正文（无描边、20dp 圆角，与 groupCard 同源毛玻璃样式） */
-    private fun noteCard(lead: String, body: String, pal: ThemeUtil.Palette): View {
-        val ctx = requireContext()
-        val box = LinearLayout(ctx)
-        box.orientation = LinearLayout.VERTICAL
-        box.setPadding(dp(16), dp(16), dp(16), dp(16))
-        val t1 = TextView(ctx)
-        t1.text = lead
-        t1.textSize = 16f
-        t1.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        t1.setTextColor(pal.onSurface)
-        box.addView(t1, LinearLayout.LayoutParams(-2, -2))
-        val t2 = TextView(ctx)
-        t2.text = body
-        t2.textSize = 14f
-        t2.setTextColor(pal.onVariant)
-        t2.setLineSpacing(dp(2).toFloat(), 1.25f)
-        t2.setPadding(0, dp(8), 0, 0)
-        box.addView(t2, LinearLayout.LayoutParams(-1, -2))
-        return M3Ui.wrapInCard(ctx, pal, box)
     }
 
     /**
@@ -318,7 +276,6 @@ class AboutFragment : Fragment() {
                         .remove("update_avail_tag")
                         .remove("update_avail_name")
                         .apply()
-                    updateSubView?.text = defaultUpdateSub()
                     msg.text = Lang.t(
                         "已是最新版（${res.currentLabel}）",
                         "已是最新版（${res.currentLabel}）",
@@ -338,7 +295,6 @@ class AboutFragment : Fragment() {
                         "發現新版本 $label",
                         "Update available: $label"
                     )
-                    updateSubView?.text = statusText
                     msg.text = statusText
 
                     val rawNotes = res.info.notes
@@ -425,24 +381,33 @@ class AboutFragment : Fragment() {
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(dp(16), dp(8), dp(16), dp(16))
 
-        // ── 品牌英雄卡：ScallopView 形变波浪圆 + 耳机图标 + 名称 + 副标题 + chip + 快捷按钮 ──
+        // ── 头部卡：居中应用图标 + 形变波浪圆 + 名称/副标题 + 版本/许可 chip + 快捷按钮 ──
         val header = LinearLayout(act)
         header.orientation = LinearLayout.VERTICAL
         header.gravity = Gravity.CENTER_HORIZONTAL
         header.setPadding(dp(24), dp(24), dp(24), dp(24))
 
         val iconWrap = FrameLayout(act)
+        val iconColor = AppIconColor.of(act, pal.primary)
         val badge = ScallopView(
             act,
-            (pal.container and 0x00FFFFFF) or 0xCC000000.toInt(),
+            (iconColor and 0x00FFFFFF) or 0x66000000,
             14000L,
             2400L
         )
         iconWrap.addView(badge, FrameLayout.LayoutParams(dp(136), dp(136), Gravity.CENTER))
         val iconView = ImageView(act)
-        iconView.setImageResource(R.drawable.ic_headphones)
-        iconView.setColorFilter(pal.onContainer)
-        iconWrap.addView(iconView, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.CENTER))
+        val loadedAppIcon = runCatching {
+            act.packageManager.getApplicationIcon(act.packageName)
+        }.getOrNull()
+        if (loadedAppIcon != null) {
+            iconView.setImageDrawable(loadedAppIcon)
+            iconWrap.addView(iconView, FrameLayout.LayoutParams(dp(80), dp(80), Gravity.CENTER))
+        } else {
+            iconView.setImageResource(R.drawable.ic_headphones)
+            iconView.setColorFilter(pal.onContainer)
+            iconWrap.addView(iconView, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.CENTER))
+        }
         header.addView(iconWrap, LinearLayout.LayoutParams(dp(136), dp(136)))
 
         header.addView(spacer(dp(16)))
@@ -456,9 +421,9 @@ class AboutFragment : Fragment() {
         header.addView(spacer(dp(6)))
         val tagline = TextView(act)
         tagline.text = Lang.t(
-            "面向 AOSP 的 Sony 蓝牙耳机助手 · Material 3 Expressive",
-            "面向 AOSP 的 Sony 藍牙耳機助手 · Material 3 Expressive",
-            "AOSP companion for Sony Bluetooth headphones · Material 3 Expressive"
+            "Sony 蓝牙耳机助手",
+            "Sony 藍牙耳機助手",
+            "Sony Bluetooth Headphones Assistant"
         )
         tagline.textSize = 14f
         tagline.setTextColor(pal.onVariant)
@@ -498,90 +463,64 @@ class AboutFragment : Fragment() {
         val repoBtn = M3Ui.filledButton(
             act, pal, Lang.t("GitHub 仓库", "GitHub 倉庫", "Repository")
         ) { openUrl(repoUrl) }
-        val updBtn = M3Ui.tonalButton(
-            act, pal, Lang.t("检查更新", "檢查更新", "Check updates")
-        ) { checkUpdate() }
         btnRow.addView(repoBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        val uLp = LinearLayout.LayoutParams(0, -2, 1f)
-        uLp.marginStart = dp(8)
-        btnRow.addView(updBtn, uLp)
+        if (UpdateChecker.isEnabled(act)) {
+            val updBtn = M3Ui.tonalButton(
+                act, pal, Lang.t("检测更新", "檢測更新", "Check updates")
+            ) { checkUpdate() }
+            val uLp = LinearLayout.LayoutParams(0, -2, 1f)
+            uLp.marginStart = dp(8)
+            btnRow.addView(updBtn, uLp)
+        }
         header.addView(btnRow, LinearLayout.LayoutParams(-1, -2))
         box.addView(M3Ui.wrapInCard(act, pal, header), LinearLayout.LayoutParams(-1, -2))
 
-        // ── 项目与更新 ──
-        box.addView(M3Ui.sectionTitle(act, pal, Lang.t("项目与更新", "專案與更新", "Project & Updates")))
-        val rowChangelog = M3Ui.listRow(
-            act, pal, R.drawable.ic_description,
-            Lang.t("更新日志", "更新日誌", "Changelog"),
-            verText(),
-            M3Ui.chevron(act, pal.onVariant)
-        ) { showChangelog() }
-        val rowUpdate = M3Ui.listRow(
-            act, pal, R.drawable.ic_refresh,
-            Lang.t("检查更新", "檢查更新", "Check for updates"),
-            currentUpdateSub(act),
-            M3Ui.chevron(act, pal.onVariant)
-        ) { checkUpdate() }
-        updateSubView = (rowUpdate.getChildAt(1) as? LinearLayout)?.getChildAt(1) as? TextView
-        val rowRepo = M3Ui.listRow(
-            act, pal, R.drawable.ic_code,
-            Lang.t("源代码仓库", "原始碼倉庫", "Source repository"),
-            repoUrl,
-            M3Ui.chevron(act, pal.onVariant)
-        ) { openUrl(repoUrl) }
+        // ── 项目 ──
+        box.addView(M3Ui.sectionTitle(act, pal, Lang.t("项目", "專案", "Project")))
+        val projRows = arrayOf(
+            M3Ui.listRow(
+                act, pal, R.drawable.ic_description,
+                Lang.t("更新日志", "更新日誌", "Changelog"),
+                null,
+                M3Ui.chevron(act, pal.onVariant)
+            ) { showChangelog() },
+            M3Ui.listRow(
+                act, pal, R.drawable.ic_bug_report,
+                Lang.t("反馈问题", "回報問題", "Report an issue"),
+                "GitHub Issues",
+                M3Ui.chevron(act, pal.onVariant)
+            ) { openUrl("$repoUrl/issues") },
+            M3Ui.listRow(
+                act, pal, R.drawable.ic_person,
+                Lang.t("作者", "作者", "Author"),
+                "bqj6666",
+                null,
+                null
+            ),
+            M3Ui.listRow(
+                act, pal, R.drawable.ic_group,
+                Lang.t("致谢", "致謝", "Credits"),
+                "SonyPods · FxxkMoondrop",
+                null,
+                null
+            ),
+        )
         box.addView(
-            M3Ui.groupCard(act, pal, rowChangelog, rowUpdate, rowRepo),
+            M3Ui.groupCard(act, pal, *projRows),
             LinearLayout.LayoutParams(-1, -2)
         )
 
-        // ── 开源与致谢 ──
-        box.addView(M3Ui.sectionTitle(act, pal, Lang.t("开源与致谢", "開源與致謝", "Open Source & Credits")))
-        val rowLicense = M3Ui.listRow(
-            act, pal, R.drawable.ic_copyright,
-            "GPLv3",
-            Lang.t(
-                "本项目以 GNU GPLv3 开源许可发布",
-                "本專案以 GNU GPLv3 開源授權釋出",
-                "Licensed under the GNU General Public License v3.0"
-            ),
-            M3Ui.chevron(act, pal.onVariant)
-        ) { openUrl("https://www.gnu.org/licenses/gpl-3.0.html") }
-        val rowSonyPods = M3Ui.listRow(
-            act, pal, R.drawable.ic_headphones,
-            "Mercury000 / SonyPods",
-            Lang.t(
-                "Sony Tandem v1/v2 协议引擎、能力探测与蓝牙通信层",
-                "Sony Tandem v1/v2 協定引擎、能力探測與藍牙通訊層",
-                "Sony Tandem v1/v2 protocol engine, capability probe & transport"
-            ),
-            M3Ui.chevron(act, pal.onVariant)
-        ) { openUrl("https://github.com/Mercury000/SonyPods") }
-        val rowFxxk = M3Ui.listRow(
-            act, pal, R.drawable.ic_tune,
-            "bqj6666 / FxxkMoondrop",
-            Lang.t(
-                "Material 3 Expressive 界面、App 进程架构与 AOSP Hook 基础",
-                "Material 3 Expressive 介面、App 行程架構與 AOSP Hook 基礎",
-                "Material 3 Expressive UI, app-process architecture & AOSP hook foundation"
-            ),
-            M3Ui.chevron(act, pal.onVariant)
-        ) { openUrl("https://github.com/bqj6666/FxxkMoondrop") }
+        // ── 许可 ──
+        box.addView(M3Ui.sectionTitle(act, pal, Lang.t("许可", "授權", "License")))
         box.addView(
-            M3Ui.groupCard(act, pal, rowLicense, rowSonyPods, rowFxxk),
-            LinearLayout.LayoutParams(-1, -2)
-        )
-
-        // ── 运行模式说明 ──
-        box.addView(spacer(dp(16)))
-        box.addView(
-            noteCard(
-                Lang.t("AOSP 双模式运行", "AOSP 雙模式運作", "AOSP dual-mode architecture"),
-                Lang.t(
-                    "独立模式（免 Root）：Sony Tandem v1/v2 引擎直接运行在应用进程中，无需 Root 即可使用电量、降噪、均衡器、DSEE、多点连接与常驻通知控制。\n\n系统集成（可选 LSPosed）：在 LSPosed 中启用并勾选 com.google.android.gms、com.android.settings（以及可选的 com.sony.songpal.mdr），即可解锁 Fast Pair 连接弹窗、蓝牙详情控制面板与 Sound Connect 自动让位。",
-                    "獨立模式（免 Root）：Sony Tandem v1/v2 引擎直接執行於應用程式行程中，無需 Root 即可使用電量、降噪、等化器、DSEE、多點連線與常駐通知控制。\n\n系統整合（選用 LSPosed）：在 LSPosed 中啟用並勾選 com.google.android.gms、com.android.settings（以及選用的 com.sony.songpal.mdr），即可解鎖 Fast Pair 連線彈窗、藍牙詳情控制面板與 Sound Connect 自動讓位。",
-                    "Standalone mode (no Root): The Sony Tandem v1/v2 engine runs directly inside the app process, providing battery readout, ANC, EQ, DSEE, multipoint, and ongoing notification controls without Root.\n\nSystem integration (optional LSPosed): Enable SonyEar for com.google.android.gms, com.android.settings (and optionally com.sony.songpal.mdr) to add the Fast Pair popup, Bluetooth Device Details panel, and automatic Sound Connect handover."
-                ),
-                pal
+            M3Ui.groupCard(
+                act, pal,
+                M3Ui.listRow(
+                    act, pal, R.drawable.ic_copyright,
+                    Lang.t("开源许可", "開源授權", "Open-source license"),
+                    "GNU GPL v3.0",
+                    M3Ui.chevron(act, pal.onVariant)
+                ) { openUrl("$repoUrl/blob/main/LICENSE") }
             ),
             LinearLayout.LayoutParams(-1, -2)
         )
@@ -589,10 +528,5 @@ class AboutFragment : Fragment() {
         sv.addView(box)
         root.addView(page.container, LinearLayout.LayoutParams(-1, 0, 1f))
         return root
-    }
-
-    override fun onDestroyView() {
-        updateSubView = null
-        super.onDestroyView()
     }
 }

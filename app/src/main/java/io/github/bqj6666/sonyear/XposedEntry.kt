@@ -69,6 +69,14 @@ class XposedEntry : XposedModule() {
     @Volatile private var lastWallpaperSyncAtMs: Long = 0L
     @Volatile private var activeAdvHeaderCtrl: WeakReference<Any>? = null
     @Volatile private var lastHeaderRefreshSig: String? = null
+    private val persistedMetaStateByAddr = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+    @Volatile private var loggedPersistMetaOk = false
+    @Volatile private var loggedPersistMetaFail = false
+    @Volatile private var systemUiPingReceiver: BroadcastReceiver? = null
+    @Volatile private var systemUiPingCtx: Context? = null
+    @Volatile private var appOnCreateHooked = false
+    @Volatile private var sysUiReadyHandled = false
+    @Volatile private var settingsWpHandled = false
 
     private fun xlog(msg: String) {
         Log.d(TAG, msg)
@@ -108,11 +116,18 @@ class XposedEntry : XposedModule() {
         clearDetailWatch()
         clearMetaObserver()
         clearWallpaperObserver()
+        clearSystemUiPingReceiver()
         origChildVisByRow.clear()
+        persistedMetaStateByAddr.clear()
         nativeDeviceSettingsTargeted = false
         loggedNativeMeta = false
+        loggedPersistMetaOk = false
+        loggedPersistMetaFail = false
         persistableBypassInstalled = false
         metaHooksInstalled = false
+        appOnCreateHooked = false
+        sysUiReadyHandled = false
+        settingsWpHandled = false
         cachedMetaSnapshot = null
         cachedMetaAtMs = 0L
         activeAdvHeaderCtrl = null
@@ -164,12 +179,16 @@ class XposedEntry : XposedModule() {
                 hookDevicePanelBind(cl)
                 hookUpdatePreferenceOrder(cl)
                 hookDetailProfileVisibility(cl)
+                hookApplicationOnCreate(isSystemUi = false)
+                currentApplicationContext()?.let { onSettingsReady(it) }
             }
             name.startsWith(HookIpc.SYSTEM_UI) -> {
+                if (name == HookIpc.SYSTEM_UI) runCatching { hookSliceManager() }
                 hookPersistableUriBypass()
                 hookBluetoothDeviceMetadata(isSystemUi = true)
                 hookDeviceSettingsMetadata(cl, isSystemUi = true)
-                currentApplicationContext()?.let { ensureSystemUiWallpaperObserver(it) }
+                hookApplicationOnCreate(isSystemUi = true)
+                currentApplicationContext()?.let { onSystemUiReady(it) }
             }
             name.startsWith(HookIpc.GMS) -> {
                 fastPairHook.onGmsLoaded(this, cl)
@@ -178,6 +197,86 @@ class XposedEntry : XposedModule() {
                 SoundConnectHandoverHook.onSoundConnectLoaded(this, cl)
             }
         }
+    }
+
+    private fun hookApplicationOnCreate(isSystemUi: Boolean) {
+        if (appOnCreateHooked) return
+        runCatching {
+            val m = android.app.Application::class.java.getDeclaredMethod("onCreate")
+            hook(m).intercept { chain ->
+                val res = chain.proceed()
+                val app = chain.thisObject as? Context
+                if (app != null) {
+                    if (isSystemUi) onSystemUiReady(app) else onSettingsReady(app)
+                }
+                res
+            }
+            appOnCreateHooked = true
+        }.onFailure { xlog("hookApplicationOnCreate failed (systemUi=$isSystemUi): $it") }
+    }
+
+    private fun onSystemUiReady(ctx: Context) {
+        if (sysUiReadyHandled) return
+        sysUiReadyHandled = true
+        val appCtx = ctx.applicationContext ?: ctx
+        ensurePrivilegedWallpaperObserver(appCtx, isSystemUi = true)
+        registerSystemUiPingReceiver(appCtx)
+        triggerInitialWallpaperSync(appCtx, isSystemUi = true)
+        xlog("SystemUI host ready (observers & ping installed)")
+    }
+
+    private fun onSettingsReady(ctx: Context) {
+        if (settingsWpHandled) return
+        settingsWpHandled = true
+        val appCtx = ctx.applicationContext ?: ctx
+        ensurePrivilegedWallpaperObserver(appCtx, isSystemUi = false)
+        triggerInitialWallpaperSync(appCtx, isSystemUi = false)
+    }
+
+    private fun triggerInitialWallpaperSync(appCtx: Context, isSystemUi: Boolean) {
+        if (!wallpaperSyncing.compareAndSet(false, true)) return
+        Thread({
+            try {
+                syncStaticWallpaperFromPrivilegedHost(appCtx, isSystemUi)
+            } catch (t: Throwable) {
+                xlog("initial wallpaper sync failed (systemUi=$isSystemUi): $t")
+            } finally {
+                wallpaperSyncing.set(false)
+            }
+        }, if (isSystemUi) "SonyEar-SysUiWpInit" else "SonyEar-SetWpInit").apply { isDaemon = true }.start()
+    }
+
+    private fun registerSystemUiPingReceiver(appCtx: Context) {
+        if (systemUiPingReceiver != null) return
+        val rcv = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                runCatching {
+                    val pong = Intent(EnvProbe.ACTION_SYSTEMUI_PONG)
+                        .setPackage(HookIpc.APP)
+                        .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                    HookIpc.sendToApp(context, pong)
+                }.onFailure { xlog("systemui pong failed: $it") }
+            }
+        }
+        val filter = IntentFilter(EnvProbe.ACTION_SYSTEMUI_PING)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appCtx.registerReceiver(rcv, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appCtx.registerReceiver(rcv, filter)
+            }
+            systemUiPingReceiver = rcv
+            systemUiPingCtx = appCtx
+        }.onFailure { xlog("registerSystemUiPingReceiver failed: $it") }
+    }
+
+    private fun clearSystemUiPingReceiver() {
+        systemUiPingReceiver?.let { rcv ->
+            runCatching { systemUiPingCtx?.unregisterReceiver(rcv) }
+        }
+        systemUiPingReceiver = null
+        systemUiPingCtx = null
     }
 
     private fun hookPersistableUriBypass() {
@@ -241,10 +340,10 @@ class XposedEntry : XposedModule() {
         wallpaperObserverCtx = null
     }
 
-    private fun ensureSystemUiWallpaperObserver(ctx: Context) {
+    private fun ensurePrivilegedWallpaperObserver(ctx: Context, isSystemUi: Boolean) {
         if (wallpaperObserver != null) return
         val appCtx = ctx.applicationContext ?: ctx
-        val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val obs = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (lastWallpaperSyncAtMs > 0L && now >= lastWallpaperSyncAtMs && (now - lastWallpaperSyncAtMs) < 1500L) {
@@ -254,24 +353,24 @@ class XposedEntry : XposedModule() {
                 lastWallpaperSyncAtMs = now
                 Thread({
                     try {
-                        syncStaticWallpaperFromSystemUi(appCtx)
+                        syncStaticWallpaperFromPrivilegedHost(appCtx, isSystemUi)
                     } catch (t: Throwable) {
-                        xlog("systemui wallpaper sync failed: $t")
+                        xlog("privileged wallpaper sync failed (systemUi=$isSystemUi): $t")
                     } finally {
                         wallpaperSyncing.set(false)
                     }
-                }, "SonyEar-SysUiWpSync").apply { isDaemon = true }.start()
+                }, if (isSystemUi) "SonyEar-SysUiWpSync" else "SonyEar-SetWpSync").apply { isDaemon = true }.start()
             }
         }
         runCatching {
             appCtx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.WALLPAPER_SYNC_URI), false, obs)
             wallpaperObserver = obs
             wallpaperObserverCtx = appCtx
-            xlog("systemui wallpaper observer installed")
+            xlog("wallpaper observer installed (systemUi=$isSystemUi)")
         }
     }
 
-    private fun syncStaticWallpaperFromSystemUi(appCtx: Context) {
+    private fun syncStaticWallpaperFromPrivilegedHost(appCtx: Context, isSystemUi: Boolean) {
         val bgMode = runCatching {
             appCtx.contentResolver.query(
                 Uri.parse("content://${PrefsProvider.AUTHORITY}/bg_mode"),
@@ -308,13 +407,56 @@ class XposedEntry : XposedModule() {
                     } ?: false
                 }
             } else {
-                val bmp = (runCatching { wm.drawable }.getOrNull() as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    ?.takeIf { !it.isRecycled } ?: return@runCatching false
-                appCtx.contentResolver.openOutputStream(cacheUri, "wt")?.use { out ->
-                    val ok = bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-                    out.flush()
-                    ok
-                } ?: false
+                var copiedFromFile = false
+                if (!isSystemUi) {
+                    val userId = android.os.Process.myUid() / 100000
+                    for (path in AppBackground.rootWallpaperCandidatePaths(userId)) {
+                        val f = java.io.File(path)
+                        if (f.isFile && f.canRead() && AppBackground.isValidExternalWallpaperSize(f.length())) {
+                            copiedFromFile = runCatching {
+                                f.inputStream().use { input ->
+                                    appCtx.contentResolver.openOutputStream(cacheUri, "wt")?.use { out ->
+                                        val buf = ByteArray(8192)
+                                        var total = 0L
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            total += n
+                                            if (total > AppBackground.MAX_EXTERNAL_WALLPAPER_BYTES) return@use false
+                                            out.write(buf, 0, n)
+                                        }
+                                        out.flush()
+                                        total > 0L
+                                    } ?: false
+                                }
+                            }.getOrDefault(false)
+                            if (copiedFromFile) break
+                        }
+                    }
+                }
+                if (copiedFromFile) {
+                    true
+                } else {
+                    val rawBmp = (runCatching { wm.drawable }.getOrNull() as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                        ?.takeIf { !it.isRecycled } ?: return@runCatching false
+                    val isHardware = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        rawBmp.config == android.graphics.Bitmap.Config.HARDWARE
+                    val bmp = if (isHardware) {
+                        runCatching { rawBmp.copy(android.graphics.Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                            ?: return@runCatching false
+                    } else {
+                        rawBmp
+                    }
+                    try {
+                        appCtx.contentResolver.openOutputStream(cacheUri, "wt")?.use { out ->
+                            val ok = bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                            out.flush()
+                            ok
+                        } ?: false
+                    } finally {
+                        if (bmp !== rawBmp) runCatching { bmp.recycle() }
+                    }
+                }
             }
         }.getOrDefault(false)
 
@@ -325,7 +467,7 @@ class XposedEntry : XposedModule() {
         runCatching {
             appCtx.contentResolver.query(commitUri, null, null, null, null)?.close()
         }
-        xlog("systemui pushed static wallpaper snapshot (wpId=$wpId)")
+        xlog("pushed static wallpaper snapshot (systemUi=$isSystemUi wpId=$wpId)")
     }
 
     private fun getCachedMetaSnapshot(ctx: Context): BluetoothMetadataBridge.DeviceMetaSnapshot? {
@@ -338,6 +480,37 @@ class XposedEntry : XposedModule() {
         cachedMetaSnapshot = fetched
         cachedMetaAtMs = now
         return fetched
+    }
+
+    private fun syncPersistedFastPairMetadata(dev: BluetoothDevice, officialEnabled: Boolean, original: ByteArray?) {
+        val addr = runCatching { dev.address?.trim()?.uppercase() }.getOrNull() ?: return
+        val updated = BluetoothMetadataBridge.buildPersistedFastPairFields(original, addr, officialEnabled)
+        if (updated == null) {
+            persistedMetaStateByAddr[addr] = officialEnabled
+            return
+        }
+        if (persistedMetaStateByAddr[addr] == officialEnabled) return
+        runCatching {
+            val m = BluetoothDevice::class.java.getDeclaredMethod(
+                "setMetadata",
+                Int::class.javaPrimitiveType,
+                ByteArray::class.java,
+            )
+            m.isAccessible = true
+            val ok = m.invoke(dev, BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS, updated) as? Boolean
+            if (ok == true) {
+                persistedMetaStateByAddr[addr] = officialEnabled
+                if (!loggedPersistMetaOk) {
+                    loggedPersistMetaOk = true
+                    xlog("persisted DeviceSettings metadata(25) for $addr (official=$officialEnabled)")
+                }
+            }
+        }.onFailure { err ->
+            if (!loggedPersistMetaFail) {
+                loggedPersistMetaFail = true
+                xlog("persist metadata(25) failed for $addr: $err")
+            }
+        }
     }
 
     private fun hookBluetoothDeviceMetadata(isSystemUi: Boolean) {
@@ -358,29 +531,49 @@ class XposedEntry : XposedModule() {
                     val dev = chain.thisObject as? BluetoothDevice ?: return@intercept original
                     val ctx = settingsCtx ?: currentApplicationContext() ?: return@intercept original
                     ensureMetaObserver(ctx)
-                    if (isSystemUi && wallpaperObserver == null) ensureSystemUiWallpaperObserver(ctx)
-                    val snap = getCachedMetaSnapshot(ctx) ?: return@intercept original
+                    if (isSystemUi && wallpaperObserver == null) onSystemUiReady(ctx)
                     val addr = runCatching { dev.address }.getOrNull()
                     val name = runCatching { dev.name }.getOrNull()
+                    val snap = getCachedMetaSnapshot(ctx)
                     val isSony = SonyDeviceMatcher.isSony(address = addr, name = name) ||
-                        BluetoothMetadataBridge.matchesConnected(addr, snap)
+                        (snap != null && BluetoothMetadataBridge.matchesConnected(addr, snap))
                     if (!isSony) return@intercept original
 
+                    if (key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) {
+                        val effectiveSnap = snap ?: BluetoothMetadataBridge.DeviceMetaSnapshot(
+                            officialEnabled = featEnabled(ctx, "feat_official_panel"),
+                            selfDrawPanel = if (isSystemUi) false else featEnabled(ctx, "feat_detail_anc_selfdraw"),
+                        )
+                        if (!isSystemUi) {
+                            syncPersistedFastPairMetadata(dev, effectiveSnap.officialEnabled, original)
+                        }
+                        val replaced = BluetoothMetadataBridge.resolveMetadata(
+                            key = key,
+                            original = original,
+                            address = addr,
+                            snapshot = effectiveSnap,
+                            isSystemUi = isSystemUi,
+                        )
+                        if (replaced != null) {
+                            if (!isSystemUi) nativeDeviceSettingsTargeted = true
+                            if (!loggedNativeMeta) {
+                                loggedNativeMeta = true
+                                xlog("device metadata bridged via BluetoothDevice.getMetadata (systemUi=$isSystemUi)")
+                            }
+                            return@intercept HookGuard.safe(chain, replaced)
+                        }
+                        return@intercept original
+                    }
+
+                    val nonNullSnap = snap ?: return@intercept original
                     val replaced = BluetoothMetadataBridge.resolveMetadata(
                         key = key,
                         original = original,
                         address = addr,
-                        snapshot = snap,
+                        snapshot = nonNullSnap,
                         isSystemUi = isSystemUi,
                     )
                     if (replaced != null) {
-                        if (key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS && !isSystemUi) {
-                            nativeDeviceSettingsTargeted = true
-                        }
-                        if (!loggedNativeMeta && key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) {
-                            loggedNativeMeta = true
-                            xlog("device metadata bridged via BluetoothDevice.getMetadata (systemUi=$isSystemUi)")
-                        }
                         return@intercept HookGuard.safe(chain, replaced)
                     }
                     original
@@ -1512,6 +1705,7 @@ class XposedEntry : XposedModule() {
             connQualityMode = map["connQualityMode"].orEmpty(),
             connQualityEnabled = map["connQualityEnabled"] != "0",
             connQualitySwitching = map["connQualitySwitching"] == "1",
+            leaEnabled = map["leaEnabled"] == "1",
         )
     }
 

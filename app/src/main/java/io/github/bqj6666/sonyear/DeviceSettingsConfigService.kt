@@ -49,6 +49,7 @@ class DeviceSettingsConfigService : Service() {
         device: DeviceInfo?,
         callback: IGetDeviceSettingsConfigCallback?,
     ) {
+        val callerUid = Binder.getCallingUid()
         HookIpc.enforceCaller(
             this,
             allowSettings = true,
@@ -58,10 +59,26 @@ class DeviceSettingsConfigService : Service() {
         val cb = callback ?: return
         val token = Binder.clearCallingIdentity()
         try {
+            val isSettingsCaller = HookIpc.isPackageUid(this, callerUid, HookIpc.SETTINGS)
+            val isSystemUiCaller = HookIpc.isPackageUid(this, callerUid, HookIpc.SYSTEM_UI)
+            val callerLabel = when {
+                isSystemUiCaller -> "systemui"
+                isSettingsCaller -> "settings"
+                else -> "other($callerUid)"
+            }
+            val sp = getSharedPreferences("cfg", Context.MODE_PRIVATE)
+            val officialEnabled = sp.getBoolean("feat_official_panel", true)
+            val selfDrawPanel = sp.getBoolean("feat_detail_anc_selfdraw", true)
+            if (!DeviceSettingsCore.shouldServeConfig(officialEnabled, selfDrawPanel, isSettingsCaller)) {
+                AppLog.i("DevSetCfg", "skip config caller=$callerLabel official=$officialEnabled selfDraw=$selfDrawPanel")
+                runCatching { cb.onResult(DeviceSettingsConfigServiceStatus(success = false), null) }
+                return
+            }
             val addr = device?.bluetoothAddress?.trim()?.uppercase()
             val connectedAddr = SonyEngineManager.state.value.connectedDevice?.address?.trim()?.uppercase()
             val isSony = !addr.isNullOrEmpty() && isSonyAddressOrBondedName(this, addr, connectedAddr)
             if (!isSony) {
+                AppLog.i("DevSetCfg", "non-Sony config caller=$callerLabel addr=$addr")
                 runCatching { cb.onResult(DeviceSettingsConfigServiceStatus(success = false), null) }
                 return
             }
@@ -69,6 +86,7 @@ class DeviceSettingsConfigService : Service() {
                 appPackage = packageName,
                 providerClassName = DeviceSettingsProviderService::class.java.name,
             )
+            AppLog.i("DevSetCfg", "serve config caller=$callerLabel addr=$addr")
             runCatching { cb.onResult(DeviceSettingsConfigServiceStatus(success = true), cfg) }
                 .onFailure { Log.w(TAG, "onResult callback failed: $it") }
         } finally {

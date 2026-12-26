@@ -164,22 +164,62 @@ object DeviceDetailsPanel {
                     !current.connQualitySwitching &&
                     current.connQualityMode != selected.name
                 ) {
-                    onCommand(Command.SetConnectionQuality(selected))
+                    showConnectionQualityConfirmDialog(root, activity, selected, current.leaEnabled, onCommand)
                 }
             }
             .setNegativeButton(Lang.t(root.context, "取消", "取消", "Cancel"), null)
             .create()
 
         dialog.setOnDismissListener {
-            cqDialogs.remove(root)
+            if (cqDialogs[root] === dialog) cqDialogs.remove(root)
             stateByRoot[root]?.let { refresh(root, it) }
         }
         cqDialogs[root] = dialog
         try {
             dialog.show()
         } catch (t: WindowManager.BadTokenException) {
-            cqDialogs.remove(root)
+            if (cqDialogs[root] === dialog) cqDialogs.remove(root)
             Log.w(TAG, "connection quality dialog host closed", t)
+        }
+    }
+
+    private fun showConnectionQualityConfirmDialog(
+        root: View,
+        activity: Activity,
+        selected: ConnectionQualityMode,
+        leAudioEnabled: Boolean,
+        onCommand: (Command) -> Unit,
+    ) {
+        if (!root.isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return
+        val label = ControlPanel.connectionQualityLabel(root.context, selected.name)
+        val msg = DeviceSettingsCore.connectionQualityConfirmMessage(root.context, label, leAudioEnabled)
+        val confirmDialog = AlertDialog.Builder(activity)
+            .setTitle(Lang.t(root.context, "确认切换连接质量？", "確認切換連線品質？", "Switch connection quality?"))
+            .setMessage(msg)
+            .setNegativeButton(Lang.t(root.context, "取消", "取消", "Cancel"), null)
+            .setPositiveButton(Lang.t(root.context, "确定", "確定", "Confirm")) { _, _ ->
+                val current = stateByRoot[root]
+                if (root.isAttachedToWindow &&
+                    current?.connected == true && current.ready &&
+                    current.connQualitySupported && current.connQualityEnabled &&
+                    !current.connQualitySwitching &&
+                    current.connQualityMode != selected.name
+                ) {
+                    onCommand(Command.SetConnectionQuality(selected))
+                }
+            }
+            .create()
+
+        confirmDialog.setOnDismissListener {
+            if (cqDialogs[root] === confirmDialog) cqDialogs.remove(root)
+            stateByRoot[root]?.let { refresh(root, it) }
+        }
+        cqDialogs[root] = confirmDialog
+        try {
+            confirmDialog.show()
+        } catch (t: WindowManager.BadTokenException) {
+            if (cqDialogs[root] === confirmDialog) cqDialogs.remove(root)
+            Log.w(TAG, "connection quality confirm dialog host closed", t)
         }
     }
 

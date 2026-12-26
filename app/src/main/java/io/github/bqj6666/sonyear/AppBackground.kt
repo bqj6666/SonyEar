@@ -267,6 +267,18 @@ object AppBackground {
     }
 
     @JvmStatic
+    fun effectiveLiveWallpaperBlurDp(
+        bgBlurDp: Int,
+        cardBlurEnabled: Boolean,
+        cardBlurRadiusDp: Int,
+    ): Float {
+        val bg = clampBgBlurRadiusDp(bgBlurDp).toFloat()
+        if (!cardBlurEnabled) return bg
+        if (bg > 0f) return bg
+        return (M3Blur.clampBlurRadiusDp(cardBlurRadiusDp) * 0.65f).coerceIn(6f, 24f)
+    }
+
+    @JvmStatic
     fun usesLiveWallpaperWindow(c: Context): Boolean =
         effectiveMode(c) == MODE_WALLPAPER && !hasCachedStaticWallpaper(c)
 
@@ -477,14 +489,26 @@ object AppBackground {
         return rotated
     }
 
+    private fun toSoftwareBitmap(src: Bitmap): Bitmap? {
+        if (src.isRecycled) return null
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE) {
+            runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+        } else {
+            src
+        }
+    }
+
     private fun scaleBitmapToMax(src: Bitmap, maxDim: Int): Bitmap {
-        val curMax = maxOf(src.width, src.height)
-        if (curMax <= 0) return src
-        if (curMax <= maxDim && src.config == Bitmap.Config.ARGB_8888) return src
+        val safeSrc = toSoftwareBitmap(src) ?: return src
+        val curMax = maxOf(safeSrc.width, safeSrc.height)
+        if (curMax <= 0) return safeSrc
+        if (curMax <= maxDim && safeSrc.config == Bitmap.Config.ARGB_8888) return safeSrc
         val ratio = if (curMax > maxDim) maxDim.toFloat() / curMax.toFloat() else 1f
-        val dstW = Math.max(1, Math.round(src.width * ratio))
-        val dstH = Math.max(1, Math.round(src.height * ratio))
-        return Bitmap.createScaledBitmap(src, dstW, dstH, true)
+        val dstW = Math.max(1, Math.round(safeSrc.width * ratio))
+        val dstH = Math.max(1, Math.round(safeSrc.height * ratio))
+        val scaled = Bitmap.createScaledBitmap(safeSrc, dstW, dstH, true)
+        if (safeSrc !== src && scaled !== safeSrc) runCatching { safeSrc.recycle() }
+        return scaled
     }
 
     private fun saveBitmapAtomically(bmp: Bitmap, tmpNew: File, target: File): Boolean {
@@ -577,8 +601,13 @@ object AppBackground {
                         ?: (wm.peekDrawable() as? BitmapDrawable)?.bitmap
                 }.getOrNull()
                 if (direct != null && !direct.isRecycled) {
-                    fetched = scaleBitmapToMax(direct, maxDim)
-                    ownsFetched = fetched !== direct
+                    val soft = toSoftwareBitmap(direct)
+                    if (soft != null) {
+                        val scaled = scaleBitmapToMax(soft, maxDim)
+                        if (soft !== direct && scaled !== soft) runCatching { soft.recycle() }
+                        fetched = scaled
+                        ownsFetched = scaled !== direct
+                    }
                 }
 
                 // 路径 2：尝试已有 root（或用户主动选择时探测 root）逐个候选读取并验证可解码
@@ -754,7 +783,12 @@ object AppBackground {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val wm = runCatching { act.getSystemService(WindowManager::class.java) }.getOrNull()
         val sysBlurOn = wm?.isCrossWindowBlurEnabled == true
-        val px = windowBlurBehindPx(bgBlurRadiusDp(act), act.resources.displayMetrics.density)
+        val effDp = effectiveLiveWallpaperBlurDp(
+            bgBlurDp = bgBlurRadiusDp(act),
+            cardBlurEnabled = M3Blur.isEnabled(act),
+            cardBlurRadiusDp = M3Blur.blurRadiusDp(act),
+        )
+        val px = windowBlurBehindPx(Math.round(effDp), act.resources.displayMetrics.density)
         val lp = win.attributes
         if (usesLiveWallpaperWindow(act) && sysBlurOn && px > 0) {
             win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -762,7 +796,6 @@ object AppBackground {
                 lp.blurBehindRadius = px
                 win.attributes = lp
             }
-            runCatching { win.setBackgroundBlurRadius(px) }
         } else {
             win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
             if (lp.blurBehindRadius != 0) {
@@ -825,6 +858,10 @@ object AppBackground {
         val bmp = loadActiveBitmap(act)
         bgView.setBackgroundBitmap(bmp, scrimColor(act, pal), bgBlurRadiusDp(act))
         applyWindowBackground(act, pal)
+        act.window?.decorView?.let { refreshBlurTree(it, pal) }
+        bgView.post {
+            act.window?.decorView?.let { invalidateBackdropTree(it) }
+        }
     }
 
     /** 拖动主题页模糊滑块时实时刷新窗口/卡片/顶栏模糊效果，无需重建页面。 */
@@ -832,6 +869,7 @@ object AppBackground {
     fun refreshLiveBlur(act: Activity, pal: ThemeUtil.Palette) {
         val content = act.findViewById<FrameLayout>(android.R.id.content)
         val bgView = content?.findViewById<AppBackgroundView>(R.id.m3_app_bg_host)
+        bgView?.invalidateCardBlurCache()
         bgView?.updateAppearance(scrimColor(act, pal), bgBlurRadiusDp(act))
         if (usesLiveWallpaperWindow(act)) {
             applyWindowBlurBehind(act)
@@ -839,6 +877,19 @@ object AppBackground {
         val decor = act.window?.decorView
         if (decor != null) {
             refreshBlurTree(decor, pal)
+        }
+    }
+
+    @JvmStatic
+    fun invalidateBackdropTree(view: View) {
+        if (view is BackdropBlurFrameLayout) {
+            view.invalidateBackdrop()
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i) ?: continue
+                invalidateBackdropTree(child)
+            }
         }
     }
 
@@ -1030,6 +1081,9 @@ class AppBackgroundView(context: Context) : View(context) {
         lastMatrixW = -1
         bgBlurDirty = true
         cardBlurDirty = true
+        if (w > 0 && h > 0) {
+            post { rootView?.let { AppBackground.invalidateBackdropTree(it) } }
+        }
     }
 
     override fun onDraw(canvas: Canvas) {

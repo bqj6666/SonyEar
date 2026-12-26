@@ -17,6 +17,7 @@ internal object BluetoothMetadataBridge {
 
     const val DEVICE_TYPE_DEFAULT = "Default"
     const val KEY_HEARABLE_CONTROL_SLICE = "HEARABLE_CONTROL_SLICE_WITH_WIDTH"
+    const val METADATA_MAX_LENGTH = 2048
 
     data class DeviceMetaSnapshot(
         val connected: Boolean = false,
@@ -63,9 +64,67 @@ internal object BluetoothMetadataBridge {
         }
     }
 
+    fun extractXmlTag(raw: String, tag: String): String? {
+        val regex = Regex("<${Regex.escape(tag)}>(.*?)</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
+        return regex.find(raw)?.groupValues?.getOrNull(1)
+    }
+
+    fun removeXmlTag(raw: String, tag: String): String {
+        val regex = Regex("<${Regex.escape(tag)}>.*?</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
+        return regex.replace(raw, "")
+    }
+
     fun hasXmlTag(raw: String, tag: String): Boolean {
         val regex = Regex("<${Regex.escape(tag)}>.*?</${Regex.escape(tag)}>", setOf(RegexOption.DOT_MATCHES_ALL))
         return regex.containsMatchIn(raw)
+    }
+
+    /**
+     * Builds updated METADATA_FAST_PAIR_CUSTOMIZED_FIELDS bytes to persist via
+     * BluetoothDevice.setMetadata(25, bytes), or null when no write should happen.
+     */
+    fun buildPersistedFastPairFields(
+        original: ByteArray?,
+        address: String?,
+        officialEnabled: Boolean,
+    ): ByteArray? {
+        val raw = original?.toString(Charsets.UTF_8).orEmpty()
+        val updated = if (officialEnabled) {
+            var merged = raw
+            merged = upsertXmlTag(merged, DeviceSettingsCore.KEY_META_PACKAGE, HookIpc.APP)
+            merged = upsertXmlTag(
+                merged,
+                DeviceSettingsCore.KEY_META_CLASS,
+                DeviceSettingsConfigService::class.java.name,
+            )
+            merged = upsertXmlTag(
+                merged,
+                DeviceSettingsCore.KEY_META_ACTION,
+                DeviceSettingsCore.ACTION_DEVICE_SETTINGS_CONFIG,
+            )
+            if (!address.isNullOrBlank() && !hasXmlTag(merged, KEY_HEARABLE_CONTROL_SLICE)) {
+                val encodedAddr = java.net.URLEncoder.encode(address, "UTF-8")
+                val sliceUri = "content://${HearableSliceProvider.AUTHORITY}/hearable?address=$encodedAddr&name=&view_width="
+                merged = upsertXmlTag(merged, KEY_HEARABLE_CONTROL_SLICE, sliceUri)
+            }
+            merged
+        } else {
+            if (extractXmlTag(raw, DeviceSettingsCore.KEY_META_PACKAGE) != HookIpc.APP) {
+                return null
+            }
+            var cleaned = removeXmlTag(raw, DeviceSettingsCore.KEY_META_PACKAGE)
+            cleaned = removeXmlTag(cleaned, DeviceSettingsCore.KEY_META_CLASS)
+            cleaned = removeXmlTag(cleaned, DeviceSettingsCore.KEY_META_ACTION)
+            val sliceVal = extractXmlTag(cleaned, KEY_HEARABLE_CONTROL_SLICE)
+            if (sliceVal != null && sliceVal.startsWith("content://${HearableSliceProvider.AUTHORITY}/")) {
+                cleaned = removeXmlTag(cleaned, KEY_HEARABLE_CONTROL_SLICE)
+            }
+            cleaned
+        }
+        val bytes = updated.toByteArray(Charsets.UTF_8)
+        if (bytes.size > METADATA_MAX_LENGTH) return null
+        if (original != null && bytes.contentEquals(original)) return null
+        return bytes
     }
 
     /**

@@ -65,6 +65,7 @@ class HookIpcTest {
     @Test
     fun allowsExpectedHookEventsAndRejectsUnknown() {
         assertTrue(PrefsProvider.isAllowedHookEvent(EnvProbe.ACTION_FASTPAIR_PONG))
+        assertTrue(PrefsProvider.isAllowedHookEvent(EnvProbe.ACTION_SYSTEMUI_PONG))
         assertTrue(PrefsProvider.isAllowedHookEvent(PrefsProvider.ACTION_FP_CONNECTED))
         assertTrue(PrefsProvider.isAllowedHookEvent(PrefsProvider.ACTION_LE_ADDR_FOUND))
         assertTrue(PrefsProvider.isAllowedHookEvent(HeadsetReceiver.ACTION_OFFICIAL_LEASE_ACQUIRE))
@@ -76,11 +77,21 @@ class HookIpcTest {
     @Test
     fun classifiesBroadcastEventsCorrectly() {
         assertTrue(PrefsProvider.isBroadcastEvent(EnvProbe.ACTION_FASTPAIR_PONG))
+        assertTrue(PrefsProvider.isBroadcastEvent(EnvProbe.ACTION_SYSTEMUI_PONG))
         assertTrue(PrefsProvider.isBroadcastEvent(PrefsProvider.ACTION_FP_CONNECTED))
         assertTrue(PrefsProvider.isBroadcastEvent(PrefsProvider.ACTION_LE_ADDR_FOUND))
         assertFalse(PrefsProvider.isBroadcastEvent(AncBridge.ACTION_FP_MODE_CHANGED))
         assertFalse(PrefsProvider.isBroadcastEvent(HeadsetReceiver.ACTION_OFFICIAL_LEASE_ACQUIRE))
         assertFalse(PrefsProvider.isBroadcastEvent(HeadsetReceiver.ACTION_OFFICIAL_LEASE_RELEASE))
         assertFalse(PrefsProvider.isBroadcastEvent(null))
+    }
+
+    @Test
+    fun matchesPackageUid_supportsMultiUserAndHandlesErrors() {
+        assertTrue(HookIpc.matchesPackageUid(sysUiUid, HookIpc.SYSTEM_UI, resolver))
+        assertTrue(HookIpc.matchesPackageUid(100000 + sysUiUid, HookIpc.SYSTEM_UI, resolver))
+        assertFalse(HookIpc.matchesPackageUid(settingsUid, HookIpc.SYSTEM_UI, resolver))
+        assertFalse(HookIpc.matchesPackageUid(-1, HookIpc.SYSTEM_UI, resolver))
+        assertFalse(HookIpc.matchesPackageUid(evilUid, "com.missing.pkg", resolver))
     }
 }
