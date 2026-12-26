@@ -79,4 +79,32 @@ class IconStoreTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun findOpaqueBounds_trimsTransparentMarginsAndRespectsThreshold() {
+        val w = 10
+        val h = 10
+        val pixels = IntArray(w * h)
+        // Faint shadow pixel below default threshold (alpha = 10)
+        pixels[0 * w + 0] = (10 shl 24) or 0xFFFFFF
+        // Opaque region covering x=[3..6], y=[2..7]
+        for (y in 2..7) {
+            for (x in 3..6) {
+                pixels[y * w + x] = (255 shl 24) or 0x112233
+            }
+        }
+        assertArrayEquals(intArrayOf(3, 2, 7, 8), IconStore.findOpaqueBounds(pixels, w, h))
+        assertArrayEquals(intArrayOf(0, 0, 7, 8), IconStore.findOpaqueBounds(pixels, w, h, alphaThreshold = 5))
+    }
+
+    @Test
+    fun findOpaqueBounds_handlesTightTransparentAndInvalidInputs() {
+        val tight = IntArray(4) { (200 shl 24) }
+        assertArrayEquals(intArrayOf(0, 0, 2, 2), IconStore.findOpaqueBounds(tight, 2, 2))
+
+        val empty = IntArray(9)
+        org.junit.Assert.assertNull(IconStore.findOpaqueBounds(empty, 3, 3))
+        org.junit.Assert.assertNull(IconStore.findOpaqueBounds(tight, 0, 2))
+        org.junit.Assert.assertNull(IconStore.findOpaqueBounds(tight, 2, 3))
+    }
 }

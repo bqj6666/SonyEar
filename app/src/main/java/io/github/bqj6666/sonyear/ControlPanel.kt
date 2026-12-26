@@ -81,7 +81,7 @@ object ControlPanel {
         val showAmb = st.supportsAmbient && st.ancMode == SonyAncModel.UI_MODE_AMBIENT
         val showWind = !hideNativeDelegatedRows && st.windSupported
         val showDsee = !hideNativeDelegatedRows && st.dseeSupported
-        val showCq = st.connQualitySupported
+        val showCq = !hideNativeDelegatedRows && st.connQualitySupported
         return showAnc || showAmb || showWind || showDsee || showCq
     }
 
@@ -198,7 +198,8 @@ object ControlPanel {
             orientation = LinearLayout.VERTICAL
             tag = BOX_AMBIENT
             visibility = View.GONE
-            setPadding(0, dp(ctx, 2), 0, dp(ctx, 2))
+            val ambPadV = if (inSettings) dp(ctx, 6) else dp(ctx, 2)
+            setPadding(0, ambPadV, 0, ambPadV)
         }
         val ambHead = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -611,14 +612,14 @@ object ControlPanel {
                 }
             }
             ambBox.findViewWithTag<View>(ROW_VOICE)?.let { row ->
-                row.visibility = View.VISIBLE
+                row.visibility = if (hideNativeDelegatedRows) View.GONE else View.VISIBLE
                 setSwitchRowState(row, SWITCH_VOICE, st.ambientVoice, enabled)
             }
         }
 
         val showWind = !hideNativeDelegatedRows && st.windSupported
         val showDsee = !hideNativeDelegatedRows && st.dseeSupported
-        val showCq = st.connQualitySupported
+        val showCq = !hideNativeDelegatedRows && st.connQualitySupported
         val hasLowerRows = showWind || showDsee || showCq
 
         root.findViewWithTag<View>(DIV_AMBIENT)?.visibility =

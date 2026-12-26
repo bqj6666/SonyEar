@@ -8,11 +8,30 @@ import org.junit.Test
 class AppBackgroundTest {
 
     @Test
-    fun shouldRequestActivityTranslucent_onlyInLiveWallpaperOutsideMultiWindow() {
-        assertTrue(AppBackground.shouldRequestActivityTranslucent(usesLiveWallpaper = true, inMultiWindow = false))
-        assertFalse(AppBackground.shouldRequestActivityTranslucent(usesLiveWallpaper = true, inMultiWindow = true))
-        assertFalse(AppBackground.shouldRequestActivityTranslucent(usesLiveWallpaper = false, inMultiWindow = false))
-        assertFalse(AppBackground.shouldRequestActivityTranslucent(usesLiveWallpaper = false, inMultiWindow = true))
+    fun rootWallpaperCandidatePaths_usesUserDirectoryAndPreferredOrder() {
+        assertEquals(
+            listOf(
+                "/data/system/users/0/wallpaper",
+                "/data/system/users/0/wallpaper_orig",
+            ),
+            AppBackground.rootWallpaperCandidatePaths(0),
+        )
+        assertEquals(
+            listOf(
+                "/data/system/users/10/wallpaper",
+                "/data/system/users/10/wallpaper_orig",
+            ),
+            AppBackground.rootWallpaperCandidatePaths(10),
+        )
+    }
+
+    @Test
+    fun isValidExternalWallpaperSize_boundsStagingPayload() {
+        assertFalse(AppBackground.isValidExternalWallpaperSize(-1L))
+        assertFalse(AppBackground.isValidExternalWallpaperSize(0L))
+        assertTrue(AppBackground.isValidExternalWallpaperSize(1L))
+        assertTrue(AppBackground.isValidExternalWallpaperSize(AppBackground.MAX_EXTERNAL_WALLPAPER_BYTES))
+        assertFalse(AppBackground.isValidExternalWallpaperSize(AppBackground.MAX_EXTERNAL_WALLPAPER_BYTES + 1L))
     }
 
     @Test

@@ -106,28 +106,47 @@ class DeviceSettingsCoreTest {
         val items = cfg.mainContentItems
         assertTrue(cfg.moreSettingsItems.isEmpty())
         assertNull(cfg.moreSettingsHelpItem)
+        val groups = cfg.settingGroups
+        assertNotNull(groups)
+        assertEquals(2, groups!!.size)
+        assertTrue(groups.all { it.preferenceCategoryTitle == null })
 
         val actionIdx = items.indexOfFirst { it.preferenceKey == "action_buttons" }
         val ancIdx = items.indexOfFirst { it.settingId == DeviceSettingId.DEVICE_SETTING_ID_ANC }
         val panelIdx = items.indexOfFirst { it.preferenceKey == DeviceDetailsPanel.KEY }
+        val voiceIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE }
         val windIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_WIND }
         val dseeIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_DSEE }
+        val cqIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_CONN_QUALITY }
         val openIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_OPEN_APP }
         assertTrue(actionIdx >= 0)
         assertEquals(actionIdx + 1, ancIdx)
         assertEquals(ancIdx + 1, panelIdx)
-        assertEquals(panelIdx + 1, windIdx)
+        assertEquals(panelIdx + 1, voiceIdx)
+        assertEquals(voiceIdx + 1, windIdx)
         assertEquals(windIdx + 1, dseeIdx)
-        assertEquals(dseeIdx + 1, openIdx)
+        assertEquals(dseeIdx + 1, cqIdx)
+        assertEquals(cqIdx + 1, openIdx)
+
+        assertNull(items[actionIdx].groupIndex)
+        assertNull(items[ancIdx].groupIndex)
+        assertEquals(listOf(0, 0, 0, 0, 0, 0), listOf(panelIdx, voiceIdx, windIdx, dseeIdx, cqIdx, openIdx).map { items[it].groupIndex })
+        assertEquals(1, items.first { it.preferenceKey == "device_stylus" }.groupIndex)
+        assertEquals(1, items.first { it.preferenceKey == "bluetooth_profiles" }.groupIndex)
+        assertEquals(1, items.first { it.preferenceKey == "game_controller_settings" }.groupIndex)
+        assertNull(items.first { it.preferenceKey == "bluetooth_related_tools" }.groupIndex)
+        assertNull(items.first { it.preferenceKey == "device_details_footer" }.groupIndex)
 
         val providerIds = setOf(
             DeviceSettingId.DEVICE_SETTING_ID_ANC,
+            DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE,
             DeviceSettingsCore.SETTING_ID_SONY_WIND,
             DeviceSettingsCore.SETTING_ID_SONY_DSEE,
+            DeviceSettingsCore.SETTING_ID_SONY_CONN_QUALITY,
             DeviceSettingsCore.SETTING_ID_SONY_OPEN_APP,
         )
         val providerItems = items.filter { it.settingId in providerIds }
-        assertEquals(4, providerItems.size)
+        assertEquals(6, providerItems.size)
         for (item in providerItems) {
             assertNull(item.preferenceKey)
             assertEquals(HookIpc.APP, item.packageName)
@@ -140,6 +159,26 @@ class DeviceSettingsCoreTest {
         assertTrue(builtins.all { it.preferenceKey != null && it.packageName == null && it.className == null && it.intentAction == null })
         assertTrue(builtins.any { it.preferenceKey == "bluetooth_profiles" })
         assertTrue(builtins.any { it.preferenceKey == "device_details_footer" })
+    }
+
+    @Test
+    fun nextConnectionQualityMode_togglesBetweenSoundAndStable() {
+        assertEquals(
+            dev.sonypods.protocol.ConnectionQualityMode.CONNECTION_QUALITY_PRIOR,
+            DeviceSettingsCore.nextConnectionQualityMode("SOUND_QUALITY_PRIOR"),
+        )
+        assertEquals(
+            dev.sonypods.protocol.ConnectionQualityMode.SOUND_QUALITY_PRIOR,
+            DeviceSettingsCore.nextConnectionQualityMode("CONNECTION_QUALITY_PRIOR"),
+        )
+        assertEquals(
+            dev.sonypods.protocol.ConnectionQualityMode.SOUND_QUALITY_PRIOR,
+            DeviceSettingsCore.nextConnectionQualityMode(""),
+        )
+        assertEquals(
+            dev.sonypods.protocol.ConnectionQualityMode.SOUND_QUALITY_PRIOR,
+            DeviceSettingsCore.nextConnectionQualityMode(null),
+        )
     }
 
     @Test
@@ -167,7 +206,8 @@ class DeviceSettingsCoreTest {
         assertTrue(ControlPanel.hasVisibleContent(delegatedOnly, showAncRow = false, hideNativeDelegatedRows = false))
         assertTrue(ControlPanel.hasVisibleContent(delegatedOnly, showAncRow = true, hideNativeDelegatedRows = true))
         assertTrue(ControlPanel.hasVisibleContent(delegatedOnly.copy(ancMode = SonyAncModel.UI_MODE_AMBIENT), showAncRow = false, hideNativeDelegatedRows = true))
-        assertTrue(ControlPanel.hasVisibleContent(delegatedOnly.copy(connQualitySupported = true), showAncRow = false, hideNativeDelegatedRows = true))
+        assertFalse(ControlPanel.hasVisibleContent(delegatedOnly.copy(connQualitySupported = true), showAncRow = false, hideNativeDelegatedRows = true))
+        assertTrue(ControlPanel.hasVisibleContent(delegatedOnly.copy(connQualitySupported = true), showAncRow = false, hideNativeDelegatedRows = false))
     }
 
     @Test

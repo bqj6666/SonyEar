@@ -153,21 +153,75 @@ object IconStore {
         }
     }
 
+    /**
+     * Returns tight opaque bounding box `[left, top, rightExclusive, bottomExclusive]`
+     * for an ARGB pixel buffer, or `null` when all pixels fall below [alphaThreshold].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun findOpaqueBounds(
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+        alphaThreshold: Int = 12,
+    ): IntArray? {
+        if (width <= 0 || height <= 0 || pixels.size < width * height) return null
+        var minX = width
+        var minY = height
+        var maxX = -1
+        var maxY = -1
+        for (y in 0 until height) {
+            val rowOff = y * width
+            for (x in 0 until width) {
+                val alpha = (pixels[rowOff + x] ushr 24) and 0xFF
+                if (alpha >= alphaThreshold) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                    if (y < minY) minY = y
+                    if (y > maxY) maxY = y
+                }
+            }
+        }
+        return if (maxX >= minX && maxY >= minY) intArrayOf(minX, minY, maxX + 1, maxY + 1) else null
+    }
+
     private fun compressBitmapToPng(bitmap: Bitmap): ByteArray {
-        val longSide = maxOf(bitmap.width, bitmap.height)
+        val srcW = bitmap.width
+        val srcH = bitmap.height
+        val argb = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        }
+        val bounds = try {
+            val src = argb ?: bitmap
+            val pixels = IntArray(srcW * srcH)
+            src.getPixels(pixels, 0, srcW, 0, 0, srcW, srcH)
+            findOpaqueBounds(pixels, srcW, srcH)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            if (argb != null && argb !== bitmap) argb.recycle()
+        }
+        val srcRect = if (bounds != null) {
+            android.graphics.Rect(bounds[0], bounds[1], bounds[2], bounds[3])
+        } else {
+            android.graphics.Rect(0, 0, srcW, srcH)
+        }
+        val cropW = srcRect.width()
+        val cropH = srcRect.height()
+        val longSide = maxOf(cropW, cropH)
         return encodePng(longSide) { target ->
             val square = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
-            val usable = maxOf(1f, target * 0.88f)
+            val usable = maxOf(1f, target * 0.94f)
             val scale = usable / longSide.toFloat()
-            val dstW = maxOf(1, Math.round(bitmap.width * scale))
-            val dstH = maxOf(1, Math.round(bitmap.height * scale))
+            val dstW = maxOf(1, Math.round(cropW * scale))
+            val dstH = maxOf(1, Math.round(cropH * scale))
             val left = (target - dstW) / 2f
             val top = (target - dstH) / 2f
             try {
                 val canvas = android.graphics.Canvas(square)
                 val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
                 val dst = android.graphics.RectF(left, top, left + dstW, top + dstH)
-                canvas.drawBitmap(bitmap, null, dst, paint)
+                canvas.drawBitmap(bitmap, srcRect, dst, paint)
                 ByteArrayOutputStream().use { out ->
                     if (!square.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                         throw IOException("PNG encoding failed")

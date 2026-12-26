@@ -35,8 +35,25 @@ class PrefsProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor? {
         val ctx = requireNotNull(context)
-        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         val key = uri.lastPathSegment ?: return null
+        if (key == "wallpaper_commit") {
+            HookIpc.enforceCaller(ctx, allowSettings = false, allowSoundConnect = false, allowSystemUi = true)
+            val wpId = uri.getQueryParameter("wpId")?.toIntOrNull() ?: 0
+            val token = Binder.clearCallingIdentity()
+            val ok = try {
+                AppBackground.saveExternalWallpaperSnapshot(
+                    ctx,
+                    AppBackground.externalWallpaperStagingFile(ctx),
+                    wpId,
+                )
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+            return MatrixCursor(arrayOf("_key", "_value")).apply {
+                addRow(arrayOf<Any>(key, if (ok) 1 else 0))
+            }
+        }
+        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         if (key == "dc_cmd") {
             val token = Binder.clearCallingIdentity()
             try {
@@ -48,6 +65,7 @@ class PrefsProvider : ContentProvider() {
         val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
         val value: Int = when {
             key == "lang" -> sp.getInt("lang", 0)
+            key == "bg_mode" -> AppBackground.mode(ctx)
             key == IconStore.KEY_VER -> sp.getInt(IconStore.KEY_VER, 0)
             key.startsWith("feat_") -> if (sp.getBoolean(key, true)) 1 else 0
             else -> return null
@@ -59,6 +77,23 @@ class PrefsProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val ctx = requireNotNull(context)
+        if (uri.lastPathSegment == "wallpaper_cache") {
+            HookIpc.enforceCaller(ctx, allowSettings = false, allowSoundConnect = false, allowSystemUi = true)
+            if (mode != "w" && mode != "wt") throw SecurityException("Wallpaper staging is write-only")
+            val token = Binder.clearCallingIdentity()
+            return try {
+                val staging = AppBackground.externalWallpaperStagingFile(ctx)
+                staging.parentFile?.mkdirs()
+                ParcelFileDescriptor.open(
+                    staging,
+                    ParcelFileDescriptor.MODE_WRITE_ONLY or
+                        ParcelFileDescriptor.MODE_CREATE or
+                        ParcelFileDescriptor.MODE_TRUNCATE,
+                )
+            } finally {
+                Binder.restoreCallingIdentity(token)
+            }
+        }
         HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         if (mode != "r") throw SecurityException("Icon is read-only")
         if (uri.lastPathSegment != "sony_icon") return super.openFile(uri, mode)
@@ -195,6 +230,9 @@ class PrefsProvider : ContentProvider() {
         private const val TAG = "SonyEar/PrefsProvider"
         const val AUTHORITY = "io.github.bqj6666.sonyear.prefs"
         const val DC_CMD_URI = "content://$AUTHORITY/dc_cmd"
+        const val WALLPAPER_SYNC_URI = "content://$AUTHORITY/wallpaper_sync"
+        const val WALLPAPER_CACHE_URI = "content://$AUTHORITY/wallpaper_cache"
+        const val WALLPAPER_COMMIT_URI = "content://$AUTHORITY/wallpaper_commit"
         const val ACTION_FP_CONNECTED = "io.github.bqj6666.sonyear.FASTPAIR_CONNECTED"
         const val ACTION_LE_ADDR_FOUND = "io.github.bqj6666.sonyear.ACTION_LE_ADDR_FOUND"
 

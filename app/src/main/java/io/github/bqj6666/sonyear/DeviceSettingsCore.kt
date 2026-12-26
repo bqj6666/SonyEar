@@ -1,8 +1,10 @@
 package io.github.bqj6666.sonyear
 
+import com.android.settingslib.bluetooth.devicesettings.DeviceSettingGroup
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingId
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingItem
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingsConfig
+import dev.sonypods.protocol.ConnectionQualityMode
 
 /**
  * Pure mapping and configuration logic shared between the Xposed metadata hook
@@ -22,6 +24,8 @@ internal object DeviceSettingsCore {
     const val SETTING_ID_SONY_WIND = 10001
     const val SETTING_ID_SONY_DSEE = 10002
     const val SETTING_ID_SONY_OPEN_APP = 10003
+    const val SETTING_ID_SONY_CONN_QUALITY = 10004
+    const val SETTING_ID_SONY_AMBIENT_VOICE = 10005
 
     fun dseeTitle(dseeGen: String?): String = when (dseeGen) {
         "DSEE_HX" -> "DSEE HX"
@@ -29,6 +33,13 @@ internal object DeviceSettingsCore {
         "DSEE_ULTIMATE" -> "DSEE Ultimate"
         else -> "DSEE"
     }
+
+    fun nextConnectionQualityMode(currentModeName: String?): ConnectionQualityMode =
+        if (currentModeName == ConnectionQualityMode.SOUND_QUALITY_PRIOR.name) {
+            ConnectionQualityMode.CONNECTION_QUALITY_PRIOR
+        } else {
+            ConnectionQualityMode.SOUND_QUALITY_PRIOR
+        }
 
     data class AncSnapshot(
         val connected: Boolean,
@@ -67,23 +78,29 @@ internal object DeviceSettingsCore {
         appPackage: String,
         providerClassName: String,
     ): DeviceSettingsConfig {
-        fun builtin(settingId: Int, preferenceKey: String) = DeviceSettingItem(
+        fun builtin(settingId: Int, preferenceKey: String, groupIndex: Int? = null) = DeviceSettingItem(
             settingId = settingId,
             preferenceKey = preferenceKey,
+            groupIndex = groupIndex,
         )
         // All provider items MUST keep isOptional=false because AOSP DeviceSettingServiceConnection
         // keys its services map by EndPoint(package, class, action, isOptional) while deduplicating
         // optional duplicates of a non-optional service.
-        fun providerItem(settingId: Int) = DeviceSettingItem(
+        fun providerItem(settingId: Int, groupIndex: Int? = null) = DeviceSettingItem(
             settingId = settingId,
             packageName = appPackage,
             className = providerClassName,
             intentAction = ACTION_DEVICE_SETTINGS_PROVIDER,
             preferenceKey = null,
             highlighted = false,
+            groupIndex = groupIndex,
             isOptional = false,
         )
 
+        val groups = listOf(
+            DeviceSettingGroup(preferenceCategoryTitle = null),
+            DeviceSettingGroup(preferenceCategoryTitle = null),
+        )
         val mainItems = listOf(
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEADER, "bluetooth_details_banner"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_GENERAL_BLUETOOTH_DEVICE_HEADER, "general_bluetooth_device_header"),
@@ -92,30 +109,35 @@ internal object DeviceSettingsCore {
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_AID_PAIR_OTHER_BUTTON, "hearing_aid_pair_other_button"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_AID_SPACE_LAYOUT, "hearing_aid_space_layout"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_ACTION_BUTTONS, "action_buttons"),
-            providerItem(DeviceSettingId.DEVICE_SETTING_ID_ANC),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, DeviceDetailsPanel.KEY),
-            providerItem(SETTING_ID_SONY_WIND),
-            providerItem(SETTING_ID_SONY_DSEE),
-            providerItem(SETTING_ID_SONY_OPEN_APP),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_STYLUS, "device_stylus"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, "audio_sharing_control"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_DEVICE_SLICE_CATEGORY, "bt_device_slice_category"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_COMPANION_APPS, "device_companion_apps"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_DEVICE_GROUP, "hearing_device_group"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_AUDIO_DEVICE_TYPE_GROUP, "bluetooth_audio_device_type_group"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_SPATIAL_AUDIO_GROUP, "spatial_audio_group"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_PROFILES, "bluetooth_profiles"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_EXTRA_OPTIONS, "bt_extra_options"),
+            providerItem(DeviceSettingId.DEVICE_SETTING_ID_ANC, groupIndex = null),
+            // Group 0: Sony Expressive card group separated from ANC SegmentedButtonPreference
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, DeviceDetailsPanel.KEY, groupIndex = 0),
+            providerItem(SETTING_ID_SONY_AMBIENT_VOICE, groupIndex = 0),
+            providerItem(SETTING_ID_SONY_WIND, groupIndex = 0),
+            providerItem(SETTING_ID_SONY_DSEE, groupIndex = 0),
+            providerItem(SETTING_ID_SONY_CONN_QUALITY, groupIndex = 0),
+            providerItem(SETTING_ID_SONY_OPEN_APP, groupIndex = 0),
+            // Group 1: System Expressive settings cleanly separated below Sony card
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_STYLUS, "device_stylus", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, "audio_sharing_control", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_DEVICE_SLICE_CATEGORY, "bt_device_slice_category", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_COMPANION_APPS, "device_companion_apps", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_DEVICE_GROUP, "hearing_device_group", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_SPATIAL_AUDIO_GROUP, "spatial_audio_group", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_PROFILES, "bluetooth_profiles", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_AUDIO_DEVICE_TYPE_GROUP, "bluetooth_audio_device_type_group", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_EXTRA_OPTIONS, "bt_extra_options", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_DATA_SYNC_GROUP, "data_sync_group", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_KEYBOARD_SETTINGS, "keyboard_settings", groupIndex = 1),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_GAME_CONTROLLER_SETTINGS, "game_controller_settings", groupIndex = 1),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_RELATED_TOOLS, "bluetooth_related_tools"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_DATA_SYNC_GROUP, "data_sync_group"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_KEYBOARD_SETTINGS, "keyboard_settings"),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_GAME_CONTROLLER_SETTINGS, "game_controller_settings"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_DETAILS_FOOTER, "device_details_footer"),
         )
         return DeviceSettingsConfig(
             mainContentItems = mainItems,
             moreSettingsItems = emptyList(),
             moreSettingsHelpItem = null,
+            settingGroups = groups,
         )
     }
 

@@ -60,6 +60,8 @@ object AppBackground {
 
     const val MAX_EFFECTIVE_CARD_BLUR_DP = 48f
 
+    const val MAX_EXTERNAL_WALLPAPER_BYTES = 16 * 1024 * 1024L
+
     private const val SP = "cfg"
     private const val FILE_CUSTOM = "app_bg"
     private const val FILE_CUSTOM_TMP = "app_bg_tmp"
@@ -67,6 +69,7 @@ object AppBackground {
     private const val FILE_WP_CACHE = "sys_wallpaper_cache"
     private const val FILE_WP_TMP = "sys_wallpaper_tmp"
     private const val FILE_WP_NEW = "sys_wallpaper_new"
+    private const val FILE_WP_IPC_TMP = "sys_wallpaper_ipc_tmp"
 
     @Volatile private var cachedKey: String? = null
     @Volatile private var cachedBitmap: Bitmap? = null
@@ -74,7 +77,24 @@ object AppBackground {
     private val wpRefreshing = AtomicBoolean(false)
     private val blurListenerAttached = WeakHashMap<View, Boolean>()
     private val pendingWpCallbacks = CopyOnWriteArrayList<() -> Unit>()
+    private val wallpaperListeners = CopyOnWriteArrayList<() -> Unit>()
     private val uiHandler = Handler(Looper.getMainLooper())
+
+    @JvmStatic
+    fun addWallpaperChangeListener(cb: () -> Unit) {
+        wallpaperListeners.addIfAbsent(cb)
+    }
+
+    @JvmStatic
+    fun removeWallpaperChangeListener(cb: () -> Unit) {
+        wallpaperListeners.remove(cb)
+    }
+
+    private fun notifyWallpaperListeners() {
+        if (wallpaperListeners.isEmpty()) return
+        val snapshot = ArrayList(wallpaperListeners)
+        uiHandler.post { snapshot.forEach { it() } }
+    }
 
     @JvmStatic
     fun clampMode(mode: Int): Int =
@@ -251,8 +271,17 @@ object AppBackground {
         effectiveMode(c) == MODE_WALLPAPER && !hasCachedStaticWallpaper(c)
 
     @JvmStatic
-    fun shouldRequestActivityTranslucent(usesLiveWallpaper: Boolean, inMultiWindow: Boolean): Boolean =
-        usesLiveWallpaper && !inMultiWindow
+    fun externalWallpaperStagingFile(c: Context): File = File(c.filesDir, FILE_WP_IPC_TMP)
+
+    @JvmStatic
+    fun isValidExternalWallpaperSize(sizeBytes: Long): Boolean =
+        sizeBytes in 1L..MAX_EXTERNAL_WALLPAPER_BYTES
+
+    @JvmStatic
+    fun rootWallpaperCandidatePaths(userId: Int): List<String> = listOf(
+        "/data/system/users/$userId/wallpaper",
+        "/data/system/users/$userId/wallpaper_orig",
+    )
 
     /**
      * 纯 Kotlin 3-pass 分离盒式模糊近似高斯核（CLAMP 边缘延拓，不改变固定亮度且不产生黑边）。
@@ -552,7 +581,7 @@ object AppBackground {
                     ownsFetched = fetched !== direct
                 }
 
-                // 路径 2：尝试已有 root（或用户主动选择时探测 root）快照系统当前用户壁纸文件
+                // 路径 2：尝试已有 root（或用户主动选择时探测 root）逐个候选读取并验证可解码
                 val tmpWp = File(dir, FILE_WP_TMP)
                 if (fetched == null && !tmpWp.absolutePath.contains('\'')) {
                     if (allowRootProbe) RootShell.retryNow()
@@ -561,14 +590,24 @@ object AppBackground {
                         val myUid = Process.myUid()
                         val userId = myUid / 100000
                         val p = tmpWp.absolutePath
-                        val cmd = "for s in /data/system/users/$userId/wallpaper " +
-                            "/data/system/users/$userId/wallpaper_orig " +
-                            "/data/system/users/$userId/default_wallpaper_crop_*; do " +
-                            "if [ -s \"\$s\" ]; then cat \"\$s\" > '$p' && chown $myUid:$myUid '$p' " +
-                            "&& chmod 600 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; done; exit 1"
-                        if (RootShell.execExit(cmd) == 0 && tmpWp.isFile && tmpWp.length() > 0L) {
-                            fetched = decodeDownsampledBitmap(tmpWp, maxDim)
-                            ownsFetched = fetched != null
+                        val candidates = ArrayList<String>(rootWallpaperCandidatePaths(userId))
+                        val cropListing = RootShell.exec("ls -1 /data/system/users/$userId/default_wallpaper_crop_* 2>/dev/null")
+                        cropListing?.lineSequence()
+                            ?.map { it.trim() }
+                            ?.filter { it.isNotEmpty() && !it.contains('\'') }
+                            ?.forEach { candidates.add(it) }
+                        for (src in candidates) {
+                            runCatching { tmpWp.delete() }
+                            val cmd = "if [ -s '$src' ]; then cat '$src' > '$p' && chown $myUid:$myUid '$p' " +
+                                "&& chmod 600 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; exit 1"
+                            if (RootShell.execExit(cmd) == 0 && tmpWp.isFile && tmpWp.length() > 0L) {
+                                val decoded = decodeDownsampledBitmap(tmpWp, maxDim)
+                                if (decoded != null) {
+                                    fetched = decoded
+                                    ownsFetched = true
+                                    break
+                                }
+                            }
                         }
                     }
                 }
@@ -587,6 +626,11 @@ object AppBackground {
                         runCatching { tmpNew.delete() }
                         if (ownsFetched) runCatching { fetched.recycle() }
                     }
+                } else {
+                    // 无 Root 或直读受限时通知 SystemUI LSPosed 桥回传当前静态壁纸快照
+                    runCatching {
+                        appCtx.contentResolver.notifyChange(Uri.parse(PrefsProvider.WALLPAPER_SYNC_URI), null)
+                    }
                 }
             } catch (_: Throwable) {
                 // 动态壁纸或受限设备静默退回 FLAG_SHOW_WALLPAPER 实时显示
@@ -594,14 +638,46 @@ object AppBackground {
                 val cbs = ArrayList(pendingWpCallbacks)
                 pendingWpCallbacks.clear()
                 wpRefreshing.set(false)
-                if (changed && cbs.isNotEmpty()) {
-                    uiHandler.post { cbs.forEach { it() } }
+                if (changed) {
+                    if (cbs.isNotEmpty()) {
+                        uiHandler.post { cbs.forEach { it() } }
+                    }
+                    notifyWallpaperListeners()
                 }
             }
         }.apply {
             isDaemon = true
             name = "SonyEar-WallpaperSync"
         }.start()
+    }
+
+    /** 保存由 SystemUI 桥推送的静态壁纸快照并通知当前活跃页面刷新。 */
+    @JvmStatic
+    fun saveExternalWallpaperSnapshot(c: Context, srcFile: File, wpId: Int): Boolean {
+        val appCtx = c.applicationContext ?: c
+        try {
+            if (isLiveWallpaperActive(appCtx)) return false
+            if (!srcFile.isFile || !isValidExternalWallpaperSize(srcFile.length())) return false
+            val dir = runCatching { appCtx.filesDir }.getOrNull() ?: return false
+            val bmp = decodeDownsampledBitmap(srcFile, targetMaxDimensionPx(appCtx)) ?: return false
+            val cacheFile = File(dir, FILE_WP_CACHE)
+            val tmpNew = File(dir, FILE_WP_NEW)
+            try {
+                if (!saveBitmapAtomically(bmp, tmpNew, cacheFile)) return false
+            } finally {
+                runCatching { tmpNew.delete() }
+                runCatching { bmp.recycle() }
+            }
+            appCtx.getSharedPreferences(SP, Context.MODE_PRIVATE).edit().putInt(KEY_WP_ID, wpId).commit()
+            clearBitmapCache()
+            bumpRevision(appCtx)
+            notifyWallpaperListeners()
+            return true
+        } catch (_: Throwable) {
+            return false
+        } finally {
+            runCatching { srcFile.delete() }
+        }
     }
 
     @JvmStatic
@@ -644,28 +720,18 @@ object AppBackground {
         runCatching {
             val win = act.window ?: return
             if (usesLiveWallpaperWindow(act)) {
-                val wantTranslucent = shouldRequestActivityTranslucent(
-                    usesLiveWallpaper = true,
-                    inMultiWindow = runCatching { act.isInMultiWindowMode }.getOrDefault(false),
-                )
-                if (wantTranslucent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    runCatching { act.setTranslucent(true) }
-                }
                 win.setFormat(PixelFormat.TRANSLUCENT)
                 val lp = win.attributes
                 if (lp.format != PixelFormat.TRANSLUCENT) {
                     lp.format = PixelFormat.TRANSLUCENT
                     win.attributes = lp
                 }
+                // 使用 PhoneWindow.setBackgroundDrawable(ColorDrawable(TRANSPARENT)) 清理 mBackgroundFallback
                 win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                win.decorView.setBackgroundColor(Color.TRANSPARENT)
                 win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 applyWindowBlurBehind(act)
                 ensureCrossWindowBlurListener(act)
             } else {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    runCatching { act.setTranslucent(false) }
-                }
                 win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 win.setFormat(PixelFormat.OPAQUE)

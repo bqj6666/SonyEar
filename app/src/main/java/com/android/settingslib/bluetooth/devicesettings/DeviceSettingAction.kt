@@ -18,6 +18,8 @@ abstract class DeviceSettingAction(
         fun readFromParcel(parcel: Parcel): DeviceSettingAction = when (parcel.readInt()) {
             DeviceSettingActionType.DEVICE_SETTING_ACTION_TYPE_INTENT ->
                 DeviceSettingIntentAction.readFromParcel(parcel)
+            DeviceSettingActionType.DEVICE_SETTING_ACTION_TYPE_PENDING_INTENT ->
+                DeviceSettingPendingIntentAction.readFromParcel(parcel)
             else -> EMPTY_ACTION
         }
     }

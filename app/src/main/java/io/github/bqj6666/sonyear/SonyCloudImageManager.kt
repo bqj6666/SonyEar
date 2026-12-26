@@ -85,7 +85,7 @@ object SonyCloudImageManager {
     }
 
     private const val CLOUD_ICON_FMT_KEY = "cloud_icon_fmt"
-    private const val CLOUD_ICON_FMT_VERSION = 2
+    private const val CLOUD_ICON_FMT_VERSION = 3
 
     private fun ensureImageDownloaded(context: Context, imageUrl: String) {
         val prefs = context.getSharedPreferences("cfg", Context.MODE_PRIVATE)

@@ -66,9 +66,14 @@ object NightMode {
 private fun Activity.recreateWithSurfaceBg() {
     runCatching {
         if (AppBackground.usesLiveWallpaperWindow(this)) {
+            window.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         } else {
             val p = ThemeUtil.Palette(this)
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            window.setFormat(android.graphics.PixelFormat.OPAQUE)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
         }
     }
@@ -77,6 +82,9 @@ private fun Activity.recreateWithSurfaceBg() {
 
 abstract class ThemeAware : Activity() {
     private var appliedThemeSig: String? = null
+    private val wallpaperChangeListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) recreateSmooth()
+    }
 
     protected fun recreateSmooth() {
         appliedThemeSig = ThemeUtil.themeSignature(this)
@@ -91,9 +99,6 @@ abstract class ThemeAware : Activity() {
         Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
-        if (AppBackground.usesLiveWallpaperWindow(this)) {
-            AppBackground.applyWindowBackground(this, ThemeUtil.Palette(this))
-        }
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
@@ -107,6 +112,7 @@ abstract class ThemeAware : Activity() {
     override fun onResume() {
         super.onResume()
         Lang.refresh(this)
+        AppBackground.addWallpaperChangeListener(wallpaperChangeListener)
         val now = ThemeUtil.themeSignature(this)
         if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
@@ -119,10 +125,18 @@ abstract class ThemeAware : Activity() {
             }
         }
     }
+
+    override fun onPause() {
+        AppBackground.removeWallpaperChangeListener(wallpaperChangeListener)
+        super.onPause()
+    }
 }
 
 abstract class ThemeAwareFragmentActivity : FragmentActivity() {
     private var appliedThemeSig: String? = null
+    private val wallpaperChangeListener: () -> Unit = {
+        if (!isFinishing && !isDestroyed) recreateSmooth()
+    }
 
     protected fun recreateSmooth() {
         appliedThemeSig = ThemeUtil.themeSignature(this)
@@ -137,9 +151,6 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
         Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
-        if (AppBackground.usesLiveWallpaperWindow(this)) {
-            AppBackground.applyWindowBackground(this, ThemeUtil.Palette(this))
-        }
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
@@ -152,6 +163,7 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         Lang.refresh(this)
+        AppBackground.addWallpaperChangeListener(wallpaperChangeListener)
         val now = ThemeUtil.themeSignature(this)
         if (appliedThemeSig != null && now != appliedThemeSig) {
             appliedThemeSig = now
@@ -163,6 +175,11 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
                 if (!isFinishing && !isDestroyed) recreateSmooth()
             }
         }
+    }
+
+    override fun onPause() {
+        AppBackground.removeWallpaperChangeListener(wallpaperChangeListener)
+        super.onPause()
     }
 }
 

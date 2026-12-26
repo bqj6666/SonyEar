@@ -58,6 +58,10 @@ class XposedEntry : XposedModule() {
     @Volatile private var cachedMetaAtMs: Long = 0L
     @Volatile private var metaObserver: ContentObserver? = null
     @Volatile private var metaObserverCtx: Context? = null
+    @Volatile private var wallpaperObserver: ContentObserver? = null
+    @Volatile private var wallpaperObserverCtx: Context? = null
+    private val wallpaperSyncing = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastWallpaperSyncAtMs: Long = 0L
     @Volatile private var activeAdvHeaderCtrl: WeakReference<Any>? = null
 
     private fun xlog(msg: String) {
@@ -78,6 +82,7 @@ class XposedEntry : XposedModule() {
         xlog("onHotReloading: cleaning up")
         clearDetailWatch()
         clearMetaObserver()
+        clearWallpaperObserver()
         nativeDeviceSettingsTargeted = false
         loggedNativeMeta = false
         persistableBypassInstalled = false
@@ -137,6 +142,7 @@ class XposedEntry : XposedModule() {
                 hookPersistableUriBypass()
                 hookBluetoothDeviceMetadata(isSystemUi = true)
                 hookDeviceSettingsMetadata(cl, isSystemUi = true)
+                currentApplicationContext()?.let { ensureSystemUiWallpaperObserver(it) }
             }
             name.startsWith(HookIpc.GMS) -> {
                 fastPairHook.onGmsLoaded(this, cl)
@@ -197,6 +203,101 @@ class XposedEntry : XposedModule() {
         metaObserverCtx = null
     }
 
+    private fun clearWallpaperObserver() {
+        wallpaperObserver?.let { obs ->
+            runCatching { wallpaperObserverCtx?.contentResolver?.unregisterContentObserver(obs) }
+        }
+        wallpaperObserver = null
+        wallpaperObserverCtx = null
+    }
+
+    private fun ensureSystemUiWallpaperObserver(ctx: Context) {
+        if (wallpaperObserver != null) return
+        val appCtx = ctx.applicationContext ?: ctx
+        val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (lastWallpaperSyncAtMs > 0L && now >= lastWallpaperSyncAtMs && (now - lastWallpaperSyncAtMs) < 1500L) {
+                    return
+                }
+                if (!wallpaperSyncing.compareAndSet(false, true)) return
+                lastWallpaperSyncAtMs = now
+                Thread({
+                    try {
+                        syncStaticWallpaperFromSystemUi(appCtx)
+                    } catch (t: Throwable) {
+                        xlog("systemui wallpaper sync failed: $t")
+                    } finally {
+                        wallpaperSyncing.set(false)
+                    }
+                }, "SonyEar-SysUiWpSync").apply { isDaemon = true }.start()
+            }
+        }
+        runCatching {
+            appCtx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.WALLPAPER_SYNC_URI), false, obs)
+            wallpaperObserver = obs
+            wallpaperObserverCtx = appCtx
+            xlog("systemui wallpaper observer installed")
+        }
+    }
+
+    private fun syncStaticWallpaperFromSystemUi(appCtx: Context) {
+        val bgMode = runCatching {
+            appCtx.contentResolver.query(
+                Uri.parse("content://${PrefsProvider.AUTHORITY}/bg_mode"),
+                null, null, null, null,
+            )?.use { cur ->
+                if (cur.moveToFirst()) cur.getInt(cur.getColumnIndexOrThrow("_value")) else -1
+            } ?: -1
+        }.getOrDefault(-1)
+        if (bgMode != AppBackground.MODE_WALLPAPER) return
+
+        val wm = runCatching { android.app.WallpaperManager.getInstance(appCtx) }.getOrNull() ?: return
+        if (wm.wallpaperInfo != null) return
+        val wpId = runCatching { wm.getWallpaperId(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
+        val cacheUri = Uri.parse(PrefsProvider.WALLPAPER_CACHE_URI)
+
+        val wrote = runCatching {
+            val pfd = runCatching { wm.getWallpaperFile(android.app.WallpaperManager.FLAG_SYSTEM) }.getOrNull()
+            if (pfd != null) {
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                    appCtx.contentResolver.openOutputStream(cacheUri, "wt")?.use { out ->
+                        val buf = ByteArray(8192)
+                        var total = 0L
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            total += n
+                            if (total > AppBackground.MAX_EXTERNAL_WALLPAPER_BYTES) {
+                                return@use false
+                            }
+                            out.write(buf, 0, n)
+                        }
+                        out.flush()
+                        total > 0L
+                    } ?: false
+                }
+            } else {
+                val bmp = (runCatching { wm.drawable }.getOrNull() as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    ?.takeIf { !it.isRecycled } ?: return@runCatching false
+                appCtx.contentResolver.openOutputStream(cacheUri, "wt")?.use { out ->
+                    val ok = bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                    out.flush()
+                    ok
+                } ?: false
+            }
+        }.getOrDefault(false)
+
+        if (!wrote) return
+        val commitUri = Uri.parse(PrefsProvider.WALLPAPER_COMMIT_URI).buildUpon()
+            .appendQueryParameter("wpId", wpId.toString())
+            .build()
+        runCatching {
+            appCtx.contentResolver.query(commitUri, null, null, null, null)?.close()
+        }
+        xlog("systemui pushed static wallpaper snapshot (wpId=$wpId)")
+    }
+
     private fun getCachedMetaSnapshot(ctx: Context): BluetoothMetadataBridge.DeviceMetaSnapshot? {
         val now = android.os.SystemClock.elapsedRealtime()
         val cur = cachedMetaSnapshot
@@ -227,6 +328,7 @@ class XposedEntry : XposedModule() {
                     val dev = chain.thisObject as? BluetoothDevice ?: return@intercept original
                     val ctx = settingsCtx ?: currentApplicationContext() ?: return@intercept original
                     ensureMetaObserver(ctx)
+                    if (isSystemUi && wallpaperObserver == null) ensureSystemUiWallpaperObserver(ctx)
                     val snap = getCachedMetaSnapshot(ctx) ?: return@intercept original
                     val addr = runCatching { dev.address }.getOrNull()
                     val name = runCatching { dev.name }.getOrNull()
@@ -812,9 +914,11 @@ class XposedEntry : XposedModule() {
                 if (pref == null) continue
                 if (visible) {
                     val parent = HookHelper.callMethod(pref, "getParent")
-                    if (parent != null && parent !== screen) {
+                    if (parent === cat) {
                         HookHelper.callMethod(parent, "removePreference", pref)
                         HookHelper.callMethod(screen, "addPreference", pref)
+                    } else if (parent != null && parent !== screen) {
+                        HookHelper.callMethod(parent, "setVisible", true)
                     }
                 }
                 HookHelper.callMethod(pref, "setVisible", visible)
@@ -826,7 +930,7 @@ class XposedEntry : XposedModule() {
                     HookHelper.callMethod(sliceCat, "setVisible", hasSlice)
                 }
             }
-            placeOurRows(screen)
+            placeOurRows(screen, cat)
         }.onFailure { xlog("applyControlSliceState failed: $it") }
     }
 
@@ -880,7 +984,7 @@ class XposedEntry : XposedModule() {
         detailObserverCtx = null
     }
 
-    private fun placeOurRows(screen: Any) {
+    private fun placeOurRows(screen: Any, invisibleCat: Any? = null) {
         runCatching {
             val nativeAnchor = HookHelper.callMethod(screen, "findPreference", DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER)
                 ?: HookHelper.callMethod(screen, "findPreference", DeviceSettingsCore.PREF_KEY_NATIVE_ANC)
@@ -888,6 +992,12 @@ class XposedEntry : XposedModule() {
                 val base = (HookHelper.callMethod(nativeAnchor, "getOrder") as? Int) ?: return
                 val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY) ?: return
                 val parent = HookHelper.callMethod(panelPref, "getParent")
+                // Keep native DeviceSettingGroup (UntitledPreferenceCategory) placement intact.
+                if (parent != null && parent !== screen && parent !== invisibleCat &&
+                    (HookHelper.callMethod(parent, "getKey") as? String) != "invisible_category"
+                ) {
+                    return
+                }
                 val curOrder = HookHelper.callMethod(panelPref, "getOrder") as? Int
                 if (parent === screen && curOrder == base + 1) return
                 if (parent != null) {
