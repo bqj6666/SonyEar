@@ -15,6 +15,7 @@ abstract class DeviceSettingPreference(
 
         @JvmStatic
         fun readFromParcel(parcel: Parcel): DeviceSettingPreference = when (parcel.readInt()) {
+            DeviceSettingType.DEVICE_SETTING_TYPE_ACTION_SWITCH -> ActionSwitchPreference.readFromParcel(parcel)
             DeviceSettingType.DEVICE_SETTING_TYPE_MULTI_TOGGLE -> MultiTogglePreference.readFromParcel(parcel)
             else -> UNKNOWN
         }

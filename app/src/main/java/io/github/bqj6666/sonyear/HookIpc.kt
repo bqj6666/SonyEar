@@ -25,12 +25,14 @@ internal object HookIpc {
         allowSoundConnect: Boolean = false,
         allowSystemUi: Boolean = false,
     ) {
-        if (!allows(Binder.getCallingUid(), Process.myUid(), allowSettings, allowSoundConnect, allowSystemUi) { pkg ->
+        val callerUid = Binder.getCallingUid()
+        if (!allows(callerUid, Process.myUid(), allowSettings, allowSoundConnect, allowSystemUi) { pkg ->
                 @Suppress("DEPRECATION")
                 context.packageManager.getApplicationInfo(pkg, 0).uid
             }
         ) {
-            throw SecurityException("Untrusted hook IPC caller")
+            android.util.Log.w("SonyEar/HookIpc", "Rejected IPC caller uid=$callerUid (settings=$allowSettings, sysUi=$allowSystemUi, sc=$allowSoundConnect)")
+            throw SecurityException("Untrusted hook IPC caller: uid=$callerUid")
         }
     }
 
@@ -43,6 +45,8 @@ internal object HookIpc {
         installedUid: (String) -> Int,
     ): Boolean {
         if (uid == ownUid) return true
+        if (uid < 0) return false
+        val callerAppId = uid % 100000
         val allowed = buildList {
             add(GMS)
             if (allowSettings) add(SETTINGS)
@@ -51,7 +55,8 @@ internal object HookIpc {
         }
         return allowed.any { pkg ->
             try {
-                uid == installedUid(pkg)
+                val targetUid = installedUid(pkg)
+                targetUid >= 0 && callerAppId == (targetUid % 100000)
             } catch (_: Exception) {
                 false
             }

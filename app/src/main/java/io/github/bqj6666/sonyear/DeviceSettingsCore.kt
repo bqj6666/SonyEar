@@ -19,6 +19,17 @@ internal object DeviceSettingsCore {
     const val PREF_KEY_NATIVE_ANC = "DEVICE_SETTING_1001"
     const val PREF_KEY_NATIVE_ANC_WRAPPER = "DEVICE_SETTING_CHAINED_WRAPPER_1001"
 
+    const val SETTING_ID_SONY_WIND = 10001
+    const val SETTING_ID_SONY_DSEE = 10002
+    const val SETTING_ID_SONY_OPEN_APP = 10003
+
+    fun dseeTitle(dseeGen: String?): String = when (dseeGen) {
+        "DSEE_HX" -> "DSEE HX"
+        "DSEE_HX_AI" -> "DSEE Extreme"
+        "DSEE_ULTIMATE" -> "DSEE Ultimate"
+        else -> "DSEE"
+    }
+
     data class AncSnapshot(
         val connected: Boolean,
         val ready: Boolean,
@@ -60,6 +71,18 @@ internal object DeviceSettingsCore {
             settingId = settingId,
             preferenceKey = preferenceKey,
         )
+        // All provider items MUST keep isOptional=false because AOSP DeviceSettingServiceConnection
+        // keys its services map by EndPoint(package, class, action, isOptional) while deduplicating
+        // optional duplicates of a non-optional service.
+        fun providerItem(settingId: Int) = DeviceSettingItem(
+            settingId = settingId,
+            packageName = appPackage,
+            className = providerClassName,
+            intentAction = ACTION_DEVICE_SETTINGS_PROVIDER,
+            preferenceKey = null,
+            highlighted = false,
+            isOptional = false,
+        )
 
         val mainItems = listOf(
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEADER, "bluetooth_details_banner"),
@@ -69,16 +92,11 @@ internal object DeviceSettingsCore {
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_AID_PAIR_OTHER_BUTTON, "hearing_aid_pair_other_button"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_AID_SPACE_LAYOUT, "hearing_aid_space_layout"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_ACTION_BUTTONS, "action_buttons"),
-            DeviceSettingItem(
-                settingId = DeviceSettingId.DEVICE_SETTING_ID_ANC,
-                packageName = appPackage,
-                className = providerClassName,
-                intentAction = ACTION_DEVICE_SETTINGS_PROVIDER,
-                preferenceKey = null,
-                highlighted = false,
-                isOptional = false,
-            ),
+            providerItem(DeviceSettingId.DEVICE_SETTING_ID_ANC),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, DeviceDetailsPanel.KEY),
+            providerItem(SETTING_ID_SONY_WIND),
+            providerItem(SETTING_ID_SONY_DSEE),
+            providerItem(SETTING_ID_SONY_OPEN_APP),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_STYLUS, "device_stylus"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, "audio_sharing_control"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_DEVICE_SLICE_CATEGORY, "bt_device_slice_category"),

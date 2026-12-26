@@ -670,7 +670,7 @@ class OverviewFragment : Fragment() {
         val (rWear, vWear) = makeStatusRow(
             act,
             R.drawable.ic_sensors,
-            Lang.t(act, "佩戴状态", "配戴狀態", "Wearing status"),
+            Lang.t(act, "贴合度检测", "貼合度檢測", "Earbud tip fit"),
         )
         rWear.visibility = View.GONE
         wearRowShown = false
@@ -1423,7 +1423,7 @@ class OverviewFragment : Fragment() {
         applyStatusChip(infoFwTv, fw != null)
         infoAddrTv?.text = dev?.address ?: "—"
         applyStatusChip(infoAddrTv, connected)
-        val wear = s.wearingState.status?.takeIf { it.isNotBlank() }
+        val wear = WearingStatusFormatter.format(ctx, s.wearingState.status, s.wearingState.result)
         if (wear != null) {
             infoWearTv?.text = wear
             applyStatusChip(infoWearTv, true)

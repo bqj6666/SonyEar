@@ -84,8 +84,13 @@ object SonyCloudImageManager {
         }
     }
 
+    private const val CLOUD_ICON_FMT_KEY = "cloud_icon_fmt"
+    private const val CLOUD_ICON_FMT_VERSION = 2
+
     private fun ensureImageDownloaded(context: Context, imageUrl: String) {
-        if (imageUrl == IconStore.savedCloudUrl(context) && IconStore.hasCloud(context)) return
+        val prefs = context.getSharedPreferences("cfg", Context.MODE_PRIVATE)
+        val fmtOk = prefs.getInt(CLOUD_ICON_FMT_KEY, 0) >= CLOUD_ICON_FMT_VERSION
+        if (fmtOk && imageUrl == IconStore.savedCloudUrl(context) && IconStore.hasCloud(context)) return
         if (imageUrl in failedUrls || !inFlightUrls.add(imageUrl)) return
         scope.launch {
             try {
@@ -96,6 +101,7 @@ object SonyCloudImageManager {
                 }
                 val png = IconStore.decodeAndNormalizePng(raw)
                 if (IconStore.saveCloud(context, imageUrl, png)) {
+                    prefs.edit().putInt(CLOUD_ICON_FMT_KEY, CLOUD_ICON_FMT_VERSION).apply()
                     CtrlBus.postDcChanged()
                 }
             } catch (t: Throwable) {

@@ -51,6 +51,13 @@ class HookIpcTest {
     }
 
     @Test
+    fun matchesAppIdAcrossMultiUserAndRejectsNegativeUid() {
+        assertTrue(HookIpc.allows(100000 + sysUiUid, ownUid, allowSettings = false, allowSoundConnect = false, allowSystemUi = true, installedUid = resolver))
+        assertTrue(HookIpc.allows(100000 + settingsUid, ownUid, allowSettings = true, allowSoundConnect = false, allowSystemUi = false, installedUid = resolver))
+        assertFalse(HookIpc.allows(-1, ownUid, allowSettings = true, allowSoundConnect = true, allowSystemUi = true, installedUid = resolver))
+    }
+
+    @Test
     fun rejectsUntrustedUid() {
         assertFalse(HookIpc.allows(evilUid, ownUid, allowSettings = true, allowSoundConnect = true, allowSystemUi = true, installedUid = resolver))
     }

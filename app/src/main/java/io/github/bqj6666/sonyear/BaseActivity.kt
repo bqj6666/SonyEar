@@ -91,6 +91,9 @@ abstract class ThemeAware : Activity() {
         Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
+        if (AppBackground.usesLiveWallpaperWindow(this)) {
+            AppBackground.applyWindowBackground(this, ThemeUtil.Palette(this))
+        }
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 
@@ -134,6 +137,9 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
         Lang.refresh(this)
         AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
+        if (AppBackground.usesLiveWallpaperWindow(this)) {
+            AppBackground.applyWindowBackground(this, ThemeUtil.Palette(this))
+        }
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
 

@@ -59,7 +59,7 @@ class PrefsProvider : ContentProvider() {
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         val ctx = requireNotNull(context)
-        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false)
+        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         if (mode != "r") throw SecurityException("Icon is read-only")
         if (uri.lastPathSegment != "sony_icon") return super.openFile(uri, mode)
         val file = IconStore.effectiveFile(ctx) ?: return null
@@ -131,16 +131,17 @@ class PrefsProvider : ContentProvider() {
                 val mode = runCatching { ConnectionQualityMode.valueOf(modeName) }.getOrNull() ?: return null
                 SonyControlBridge.setConnectionQuality(mode)
             }
-            "fetch" -> return buildStateCursor()
+            "fetch" -> return buildStateCursor(ctx)
         }
         return null
     }
 
-    private fun buildStateCursor(): Cursor {
+    private fun buildStateCursor(ctx: Context): Cursor {
         val s = SonyEngineManager.state.value
         val dev = s.connectedDevice
         val addr = dev?.address
         val bat = BatteryStore.resolve(addr)
+        val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
         val ancSupported = SonyEngineManager.supportsFeature(s, HeadphoneFeature.NOISE_CONTROL)
         val supportsAmbient = SonyEngineManager.supportsFeature(s, HeadphoneFeature.AMBIENT_LEVEL) || ancSupported
         val windSupported = s.connectedProfile?.capabilities?.supportsWindNoiseReduction == true
@@ -151,6 +152,7 @@ class PrefsProvider : ContentProvider() {
         fun row(k: String, v: Any?) { cursor.addRow(arrayOf(k, v?.toString() ?: "")) }
         row("connected", if (dev != null) 1 else 0)
         row("ready", if (dev != null && s.capabilitiesKnown) 1 else 0)
+        row("connectedAddr", addr ?: "")
         row("anc", SonyAncModel.toUiMode(s.noiseControlState.controlMode))
         row("ancSupported", if (ancSupported) 1 else 0)
         row("ambientLevel", s.noiseControlState.ambientLevel ?: 1)
@@ -170,6 +172,11 @@ class PrefsProvider : ContentProvider() {
         row("battLeft", bat.left)
         row("battRight", bat.right)
         row("battCase", bat.cradle)
+        row("battSystem", bat.system)
+        row("hasIcon", if (IconStore.effectiveFile(ctx) != null) 1 else 0)
+        row("iconVer", IconStore.version(ctx))
+        row("officialEnabled", if (sp.getBoolean("feat_official_panel", true)) 1 else 0)
+        row("selfDrawPanel", if (sp.getBoolean("feat_detail_anc_selfdraw", true)) 1 else 0)
         return cursor
     }
 

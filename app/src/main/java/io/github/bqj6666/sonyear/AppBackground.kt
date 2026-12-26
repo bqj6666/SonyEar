@@ -250,6 +250,10 @@ object AppBackground {
     fun usesLiveWallpaperWindow(c: Context): Boolean =
         effectiveMode(c) == MODE_WALLPAPER && !hasCachedStaticWallpaper(c)
 
+    @JvmStatic
+    fun shouldRequestActivityTranslucent(usesLiveWallpaper: Boolean, inMultiWindow: Boolean): Boolean =
+        usesLiveWallpaper && !inMultiWindow
+
     /**
      * 纯 Kotlin 3-pass 分离盒式模糊近似高斯核（CLAMP 边缘延拓，不改变固定亮度且不产生黑边）。
      */
@@ -558,7 +562,8 @@ object AppBackground {
                         val userId = myUid / 100000
                         val p = tmpWp.absolutePath
                         val cmd = "for s in /data/system/users/$userId/wallpaper " +
-                            "/data/system/users/$userId/wallpaper_orig; do " +
+                            "/data/system/users/$userId/wallpaper_orig " +
+                            "/data/system/users/$userId/default_wallpaper_crop_*; do " +
                             "if [ -s \"\$s\" ]; then cat \"\$s\" > '$p' && chown $myUid:$myUid '$p' " +
                             "&& chmod 600 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; done; exit 1"
                         if (RootShell.execExit(cmd) == 0 && tmpWp.isFile && tmpWp.length() > 0L) {
@@ -639,17 +644,35 @@ object AppBackground {
         runCatching {
             val win = act.window ?: return
             if (usesLiveWallpaperWindow(act)) {
+                val wantTranslucent = shouldRequestActivityTranslucent(
+                    usesLiveWallpaper = true,
+                    inMultiWindow = runCatching { act.isInMultiWindowMode }.getOrDefault(false),
+                )
+                if (wantTranslucent && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching { act.setTranslucent(true) }
+                }
                 win.setFormat(PixelFormat.TRANSLUCENT)
+                val lp = win.attributes
+                if (lp.format != PixelFormat.TRANSLUCENT) {
+                    lp.format = PixelFormat.TRANSLUCENT
+                    win.attributes = lp
+                }
                 win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+                win.decorView.setBackgroundColor(Color.TRANSPARENT)
                 win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 applyWindowBlurBehind(act)
                 ensureCrossWindowBlurListener(act)
             } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching { act.setTranslucent(false) }
+                }
                 win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
                 win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                win.setFormat(PixelFormat.OPAQUE)
                 val lp = win.attributes
-                if (lp.blurBehindRadius != 0) {
+                if (lp.blurBehindRadius != 0 || lp.format != PixelFormat.OPAQUE) {
                     lp.blurBehindRadius = 0
+                    lp.format = PixelFormat.OPAQUE
                     win.attributes = lp
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

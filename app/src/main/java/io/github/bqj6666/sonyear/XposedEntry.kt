@@ -23,6 +23,7 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadedParam
 import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
+import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -31,12 +32,14 @@ import java.util.WeakHashMap
  *
  * Scopes:
  * - `com.google.android.gms`: Fast Pair popup (3-mode ANC + Sony artwork + native dedup) & Hearable Controls bridge
- * - `com.android.settings`: Connected Devices entry + Sony-only Bluetooth Details panel & official Slice fallback
+ * - `com.android.settings`: Connected Devices entry + Sony-only Bluetooth Details panel, real icon/ring header & native DeviceSettings
+ * - `com.android.systemui`: Volume Panel ANC (DeviceSettings + Slice fallback) & real Bluetooth QS dialog icons
  * - `com.sony.songpal.mdr`: Optional official Sound Connect handover lease
  */
 class XposedEntry : XposedModule() {
     private val fastPairHook = FastPairHookEntry()
     private val deviceInfoByPref = Collections.synchronizedMap(WeakHashMap<Any, Pair<String?, String?>>())
+    private val inMetaHook = ThreadLocal<Boolean>()
 
     @Volatile private var settingsCtx: Context? = null
     @Volatile private var lastDetailFrag: Any? = null
@@ -49,6 +52,13 @@ class XposedEntry : XposedModule() {
     @Volatile private var activeSliceFrag: Any? = null
     @Volatile private var nativeDeviceSettingsTargeted = false
     @Volatile private var loggedNativeMeta = false
+    @Volatile private var persistableBypassInstalled = false
+    @Volatile private var metaHooksInstalled = false
+    @Volatile private var cachedMetaSnapshot: BluetoothMetadataBridge.DeviceMetaSnapshot? = null
+    @Volatile private var cachedMetaAtMs: Long = 0L
+    @Volatile private var metaObserver: ContentObserver? = null
+    @Volatile private var metaObserverCtx: Context? = null
+    @Volatile private var activeAdvHeaderCtrl: WeakReference<Any>? = null
 
     private fun xlog(msg: String) {
         Log.d(TAG, msg)
@@ -67,8 +77,14 @@ class XposedEntry : XposedModule() {
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         xlog("onHotReloading: cleaning up")
         clearDetailWatch()
+        clearMetaObserver()
         nativeDeviceSettingsTargeted = false
         loggedNativeMeta = false
+        persistableBypassInstalled = false
+        metaHooksInstalled = false
+        cachedMetaSnapshot = null
+        cachedMetaAtMs = 0L
+        activeAdvHeaderCtrl = null
         runCatching { stopActiveSliceController() }
         runCatching { fastPairHook.unregisterAllReceivers() }
         runCatching { HearableControlHook.shutdownForHotReload() }
@@ -107,7 +123,10 @@ class XposedEntry : XposedModule() {
         when {
             name.startsWith(HookIpc.SETTINGS) -> {
                 if (name == HookIpc.SETTINGS) runCatching { hookSliceManager() }
+                hookPersistableUriBypass()
+                hookBluetoothDeviceMetadata(isSystemUi = false)
                 hookDeviceSettingsMetadata(cl, isSystemUi = false)
+                hookAdvancedHeaderRefresh(cl)
                 hookSlicePreferenceGuard(cl)
                 hookSettingsDashboard(cl)
                 hookDevicePanelBind(cl)
@@ -115,6 +134,8 @@ class XposedEntry : XposedModule() {
                 hookDetailProfileVisibility(cl)
             }
             name.startsWith(HookIpc.SYSTEM_UI) -> {
+                hookPersistableUriBypass()
+                hookBluetoothDeviceMetadata(isSystemUi = true)
                 hookDeviceSettingsMetadata(cl, isSystemUi = true)
             }
             name.startsWith(HookIpc.GMS) -> {
@@ -126,9 +147,203 @@ class XposedEntry : XposedModule() {
         }
     }
 
+    private fun hookPersistableUriBypass() {
+        if (persistableBypassInstalled) return
+        runCatching {
+            val crCls = Class.forName("android.content.ContentResolver")
+            val m = crCls.getDeclaredMethod(
+                "takePersistableUriPermission",
+                Uri::class.java,
+                Int::class.javaPrimitiveType,
+            )
+            hook(m).intercept { chain ->
+                val uri = chain.args.getOrNull(0) as? Uri
+                if (uri?.authority == PrefsProvider.AUTHORITY) {
+                    return@intercept HookGuard.nullSafe(chain)
+                }
+                chain.proceed()
+            }
+            persistableBypassInstalled = true
+            xlog("hookPersistableUriBypass installed")
+        }.onFailure { xlog("hookPersistableUriBypass failed: $it") }
+    }
+
+    private fun ensureMetaObserver(ctx: Context) {
+        if (metaObserver != null) return
+        val appCtx = ctx.applicationContext ?: ctx
+        val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                cachedMetaAtMs = 0L
+                val ctrl = activeAdvHeaderCtrl?.get()
+                if (ctrl != null) {
+                    Handler(Looper.getMainLooper()).post {
+                        runCatching { HookHelper.callMethod(ctrl, "refresh") }
+                    }
+                }
+            }
+        }
+        runCatching {
+            appCtx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.DC_CMD_URI), false, obs)
+            metaObserver = obs
+            metaObserverCtx = appCtx
+        }
+    }
+
+    private fun clearMetaObserver() {
+        metaObserver?.let { obs ->
+            runCatching { metaObserverCtx?.contentResolver?.unregisterContentObserver(obs) }
+        }
+        metaObserver = null
+        metaObserverCtx = null
+    }
+
+    private fun getCachedMetaSnapshot(ctx: Context): BluetoothMetadataBridge.DeviceMetaSnapshot? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cur = cachedMetaSnapshot
+        if (cur != null && cachedMetaAtMs > 0L && now >= cachedMetaAtMs && (now - cachedMetaAtMs) < META_CACHE_TTL_MS) {
+            return cur
+        }
+        val fetched = fetchMetaSnapshot(ctx) ?: return cur
+        cachedMetaSnapshot = fetched
+        cachedMetaAtMs = now
+        return fetched
+    }
+
+    private fun hookBluetoothDeviceMetadata(isSystemUi: Boolean) {
+        if (metaHooksInstalled) return
+        runCatching {
+            val getMetaM = BluetoothDevice::class.java.getDeclaredMethod("getMetadata", Int::class.javaPrimitiveType)
+            hook(getMetaM).intercept { chain ->
+                val key = chain.args.getOrNull(0) as? Int ?: return@intercept chain.proceed()
+                val relevant = key == BluetoothMetadataBridge.METADATA_MAIN_ICON ||
+                    key == BluetoothMetadataBridge.METADATA_DEVICE_TYPE ||
+                    key == BluetoothMetadataBridge.METADATA_MAIN_BATTERY ||
+                    key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS
+                if (!relevant || inMetaHook.get() == true) return@intercept chain.proceed()
+
+                val original = chain.proceed() as? ByteArray
+                inMetaHook.set(true)
+                try {
+                    val dev = chain.thisObject as? BluetoothDevice ?: return@intercept original
+                    val ctx = settingsCtx ?: currentApplicationContext() ?: return@intercept original
+                    ensureMetaObserver(ctx)
+                    val snap = getCachedMetaSnapshot(ctx) ?: return@intercept original
+                    val addr = runCatching { dev.address }.getOrNull()
+                    val name = runCatching { dev.name }.getOrNull()
+                    val isSony = SonyDeviceMatcher.isSony(address = addr, name = name) ||
+                        BluetoothMetadataBridge.matchesConnected(addr, snap)
+                    if (!isSony) return@intercept original
+
+                    val replaced = BluetoothMetadataBridge.resolveMetadata(
+                        key = key,
+                        original = original,
+                        address = addr,
+                        snapshot = snap,
+                        isSystemUi = isSystemUi,
+                    )
+                    if (replaced != null) {
+                        if (key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS && !isSystemUi) {
+                            nativeDeviceSettingsTargeted = true
+                        }
+                        if (!loggedNativeMeta && key == BluetoothMetadataBridge.METADATA_FAST_PAIR_CUSTOMIZED_FIELDS) {
+                            loggedNativeMeta = true
+                            xlog("device metadata bridged via BluetoothDevice.getMetadata (systemUi=$isSystemUi)")
+                        }
+                        return@intercept HookGuard.safe(chain, replaced)
+                    }
+                    original
+                } catch (_: Throwable) {
+                    original
+                } finally {
+                    inMetaHook.set(false)
+                }
+            }
+
+            runCatching {
+                val getBattM = BluetoothDevice::class.java.getDeclaredMethod("getBatteryLevel")
+                hook(getBattM).intercept { chain ->
+                    val original = (chain.proceed() as? Int) ?: return@intercept -1
+                    if (inMetaHook.get() == true) return@intercept original
+                    inMetaHook.set(true)
+                    try {
+                        val dev = chain.thisObject as? BluetoothDevice ?: return@intercept original
+                        val ctx = settingsCtx ?: currentApplicationContext() ?: return@intercept original
+                        val snap = cachedMetaSnapshot ?: return@intercept original
+                        val addr = runCatching { dev.address }.getOrNull()
+                        BluetoothMetadataBridge.resolveBatteryLevel(original, addr, snap) ?: original
+                    } catch (_: Throwable) {
+                        original
+                    } finally {
+                        inMetaHook.set(false)
+                    }
+                }
+            }
+            metaHooksInstalled = true
+            xlog("hookBluetoothDeviceMetadata installed (systemUi=$isSystemUi)")
+        }.onFailure { xlog("hookBluetoothDeviceMetadata failed (systemUi=$isSystemUi): $it") }
+    }
+
+    private fun hookAdvancedHeaderRefresh(cl: ClassLoader) {
+        runCatching {
+            val advCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_ADV_HEADER,
+                "com.android.settings.bluetooth.AdvancedBluetoothDetailsHeaderController",
+            )
+            val refreshM = advCls.getDeclaredMethod("refresh")
+            refreshM.isAccessible = true
+            hook(refreshM).intercept { chain ->
+                chain.proceed()
+                runCatching {
+                    val ctrl = chain.thisObject ?: return@runCatching
+                    activeAdvHeaderCtrl = WeakReference(ctrl)
+                    val ctx = (HookHelper.getObjectField(ctrl, "mContext") as? Context)
+                        ?: settingsCtx
+                        ?: currentApplicationContext()
+                        ?: return@runCatching
+                    val cached = cachedDeviceOf(ctrl) ?: return@runCatching
+                    val addr = HookHelper.callMethod(cached, "getAddress") as? String
+                    val name = HookHelper.callMethod(cached, "getName") as? String
+                    val snap = getCachedMetaSnapshot(ctx) ?: return@runCatching
+                    if (!snap.hasTws) return@runCatching
+                    val isSony = SonyDeviceMatcher.isSony(address = addr, name = name) ||
+                        BluetoothMetadataBridge.matchesConnected(addr, snap)
+                    if (!isSony || !BluetoothMetadataBridge.matchesConnected(addr, snap)) return@runCatching
+
+                    val layoutPref = HookHelper.getObjectField(ctrl, "mLayoutPreference") ?: return@runCatching
+                    val summaryId = ctx.resources.getIdentifier("entity_header_summary", "id", ctx.packageName)
+                    if (summaryId == 0) return@runCatching
+                    val summaryTv = HookHelper.callMethod(layoutPref, "findViewById", summaryId) as? android.widget.TextView
+                        ?: return@runCatching
+                    val patchSummary = Runnable {
+                        runCatching {
+                            val latest = getCachedMetaSnapshot(ctx) ?: snap
+                            if (!latest.hasTws || !BluetoothMetadataBridge.matchesConnected(addr, latest)) return@runCatching
+                            val updated = BluetoothMetadataBridge.formatTwsHeaderSummary(
+                                existingSummary = summaryTv.text?.toString(),
+                                snapshot = latest,
+                                zh = langZh(ctx),
+                                tw = false,
+                            )
+                            if (updated != null) summaryTv.text = updated
+                        }
+                    }
+                    summaryTv.post(patchSummary)
+                    summaryTv.postDelayed(patchSummary, 250L)
+                }
+                HookGuard.nullSafe(chain)
+            }
+            xlog("hookAdvancedHeaderRefresh installed (${advCls.name})")
+        }.onFailure { xlog("hookAdvancedHeaderRefresh failed: $it") }
+    }
+
     private fun hookDeviceSettingsMetadata(cl: ClassLoader, isSystemUi: Boolean) {
         runCatching {
-            val btCls = Class.forName("com.android.settingslib.bluetooth.BluetoothUtils", true, cl)
+            val btCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_UTILS,
+                "com.android.settingslib.bluetooth.BluetoothUtils",
+            )
             val m = btCls.getDeclaredMethod(
                 "getFastPairCustomizedField",
                 BluetoothDevice::class.java,
@@ -183,7 +398,11 @@ class XposedEntry : XposedModule() {
 
     private fun hookSlicePreferenceGuard(cl: ClassLoader) {
         runCatching {
-            val ctrlCls = Class.forName("com.android.settings.slices.SlicePreferenceController", true, cl)
+            val ctrlCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_SLICE_CTRL,
+                "com.android.settings.slices.SlicePreferenceController",
+            )
             val slicePrefCls = runCatching {
                 Class.forName("com.android.settings.slices.SlicePreference", true, cl)
             }.getOrNull()
@@ -414,7 +633,11 @@ class XposedEntry : XposedModule() {
 
     private fun hookUpdatePreferenceOrder(cl: ClassLoader) {
         runCatching {
-            val cfgCls = Class.forName("com.android.settings.bluetooth.BluetoothDetailsConfigurableFragment", true, cl)
+            val cfgCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_CONFIG_FRAG,
+                "com.android.settings.bluetooth.BluetoothDetailsConfigurableFragment",
+            )
             val devDetailsCls = runCatching { Class.forName(CLS_BT_DEVICE_DETAILS, true, cl) }.getOrNull()
             val targets = cfgCls.declaredMethods.filter {
                 it.name == "updatePreferenceOrder" || it.name == "constructLayout"
@@ -458,15 +681,19 @@ class XposedEntry : XposedModule() {
             val st = fetchDcState(ctx)
             val needFallback = !mounted && (st == null || (st.connected && st.ready && st.ancSupported))
             val wantSelfDraw = if (mounted) false else needFallback || !nativeDeviceSettingsTargeted
-            if (DeviceDetailsPanel.showAncRow != wantSelfDraw) {
+            val wantHideDelegated = mounted
+            if (DeviceDetailsPanel.showAncRow != wantSelfDraw ||
+                DeviceDetailsPanel.hideNativeDelegatedRows != wantHideDelegated
+            ) {
                 DeviceDetailsPanel.showAncRow = wantSelfDraw
-                xlog("native ANC check: mounted=$mounted targeted=$nativeDeviceSettingsTargeted -> selfDraw=$wantSelfDraw")
+                DeviceDetailsPanel.hideNativeDelegatedRows = wantHideDelegated
+                xlog("native ANC check: mounted=$mounted targeted=$nativeDeviceSettingsTargeted -> selfDraw=$wantSelfDraw hideDelegated=$wantHideDelegated")
             }
             if (st != null) {
                 val hostView = HookHelper.callMethod(frag, "getView") as? View
                 if (hostView != null) DeviceDetailsPanel.refreshAll(hostView.rootView, st)
             }
-            placeOurRows(screen)
+            applyControlSliceState(cl, ctx, frag)
         }
     }
 
@@ -484,11 +711,14 @@ class XposedEntry : XposedModule() {
         if (selfDrawPanel) {
             stopActiveSliceController()
             DeviceDetailsPanel.showAncRow = true
+            DeviceDetailsPanel.hideNativeDelegatedRows = false
         } else if (nativeSupported) {
             stopActiveSliceController()
             val mounted = isNativeAncMounted(screen, cat)
             DeviceDetailsPanel.showAncRow = !mounted && !nativeDeviceSettingsTargeted
+            DeviceDetailsPanel.hideNativeDelegatedRows = mounted
         } else {
+            DeviceDetailsPanel.hideNativeDelegatedRows = false
             if (activeSliceFrag !== frag || !sourceSliceAttached) {
                 val dev = detailDevice(frag)
                 val synthGms = if (!devAddr.isNullOrEmpty()) {
@@ -554,6 +784,9 @@ class XposedEntry : XposedModule() {
             val nativeAncMounted = isNativeAncMounted(screen, cat)
             if (!selfDrawPanel && nativeSupported && nativeAncMounted) {
                 DeviceDetailsPanel.showAncRow = false
+                DeviceDetailsPanel.hideNativeDelegatedRows = true
+            } else if (selfDrawPanel || !nativeSupported) {
+                DeviceDetailsPanel.hideNativeDelegatedRows = false
             }
 
             val slicePref = findPref(screen, cat, KEY_SLICE_CONTROL)
@@ -564,7 +797,12 @@ class XposedEntry : XposedModule() {
 
             val showSlice = hasSlice && connected && ready
             val showLoading = hasSlice && (!connected || !ready)
-            val showPanel = featEnabled(ctx, "feat_detail_panel")
+            val panelHasContent = st == null || ControlPanel.hasVisibleContent(
+                st = st,
+                showAncRow = DeviceDetailsPanel.showAncRow,
+                hideNativeDelegatedRows = DeviceDetailsPanel.hideNativeDelegatedRows,
+            )
+            val showPanel = featEnabled(ctx, "feat_detail_panel") && panelHasContent
 
             for ((pref, visible) in listOf(
                 slicePref to showSlice,
@@ -650,6 +888,8 @@ class XposedEntry : XposedModule() {
                 val base = (HookHelper.callMethod(nativeAnchor, "getOrder") as? Int) ?: return
                 val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY) ?: return
                 val parent = HookHelper.callMethod(panelPref, "getParent")
+                val curOrder = HookHelper.callMethod(panelPref, "getOrder") as? Int
+                if (parent === screen && curOrder == base + 1) return
                 if (parent != null) {
                     HookHelper.callMethod(parent, "removePreference", panelPref)
                 }
@@ -734,7 +974,11 @@ class XposedEntry : XposedModule() {
     private fun controlSliceUri(cl: ClassLoader, ctx: Context, device: Any?): Uri? {
         if (device == null) return null
         return runCatching {
-            val bt = Class.forName("com.android.settingslib.bluetooth.BluetoothUtils", true, cl)
+            val bt = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_UTILS,
+                "com.android.settingslib.bluetooth.BluetoothUtils",
+            )
             val raw = HookHelper.callStaticMethod(
                 bt,
                 "getFastPairCustomizedField",
@@ -761,7 +1005,11 @@ class XposedEntry : XposedModule() {
     private fun attachControlSlice(cl: ClassLoader, ctx: Context, frag: Any, screen: Any, cat: Any?, uri: Uri) {
         runCatching {
             stopActiveSliceController()
-            val ctrlCls = Class.forName("com.android.settings.slices.SlicePreferenceController", true, cl)
+            val ctrlCls = DexKitLocator.resolveWithFallbackAndRelease(
+                cl,
+                DexKitLocator.BT_SLICE_CTRL,
+                "com.android.settings.slices.SlicePreferenceController",
+            )
             val slicePrefCls = Class.forName("com.android.settings.slices.SlicePreference", true, cl)
             val ctrl = SliceControllerBridge.attachAndStart(
                 ctrlCls = ctrlCls,
@@ -906,7 +1154,7 @@ class XposedEntry : XposedModule() {
         }.onFailure { xlog("sendDeviceCommand error: $it") }
     }
 
-    private fun fetchDcState(ctx: Context): ControlPanel.State? = runCatching {
+    private fun fetchDcStateMap(ctx: Context): Map<String, String>? = runCatching {
         val uri = Uri.parse(PrefsProvider.DC_CMD_URI).buildUpon()
             .appendQueryParameter("action", "fetch").build()
         val cur = ctx.contentResolver.query(uri, null, null, null, null) ?: return@runCatching null
@@ -914,7 +1162,36 @@ class XposedEntry : XposedModule() {
         cur.use {
             while (it.moveToNext()) map[it.getString(0)] = it.getString(1) ?: ""
         }
-        ControlPanel.State(
+        cachedMetaSnapshot = mapToMetaSnapshot(map)
+        cachedMetaAtMs = android.os.SystemClock.elapsedRealtime()
+        map
+    }.getOrNull()
+
+    private fun mapToMetaSnapshot(map: Map<String, String>): BluetoothMetadataBridge.DeviceMetaSnapshot =
+        BluetoothMetadataBridge.DeviceMetaSnapshot(
+            connected = map["connected"] == "1",
+            ready = map["ready"] == "1",
+            connectedAddress = map["connectedAddr"]?.takeIf { it.isNotBlank() },
+            officialEnabled = map["officialEnabled"] != "0",
+            selfDrawPanel = map["selfDrawPanel"] == "1",
+            hasIcon = map["hasIcon"] == "1",
+            iconVer = map["iconVer"]?.toIntOrNull() ?: 0,
+            formFactor = map["formFactor"].orEmpty().ifEmpty { BatteryStore.FORM_UNKNOWN },
+            battSingle = map["battSingle"]?.toIntOrNull() ?: -1,
+            battLeft = map["battLeft"]?.toIntOrNull() ?: -1,
+            battRight = map["battRight"]?.toIntOrNull() ?: -1,
+            battCase = map["battCase"]?.toIntOrNull() ?: -1,
+            battSystem = map["battSystem"]?.toIntOrNull() ?: -1,
+        )
+
+    private fun fetchMetaSnapshot(ctx: Context): BluetoothMetadataBridge.DeviceMetaSnapshot? {
+        val map = fetchDcStateMap(ctx) ?: return null
+        return mapToMetaSnapshot(map)
+    }
+
+    private fun fetchDcState(ctx: Context): ControlPanel.State? {
+        val map = fetchDcStateMap(ctx) ?: return null
+        return ControlPanel.State(
             connected = map["connected"] == "1",
             ready = map["ready"] == "1",
             ancSupported = map["ancSupported"] == "1",
@@ -932,7 +1209,7 @@ class XposedEntry : XposedModule() {
             connQualityEnabled = map["connQualityEnabled"] != "0",
             connQualitySwitching = map["connQualitySwitching"] == "1",
         )
-    }.getOrNull()
+    }
 
     private fun featEnabled(ctx: Context, key: String): Boolean = runCatching {
         val cur = ctx.contentResolver.query(
@@ -963,6 +1240,7 @@ class XposedEntry : XposedModule() {
         private const val KEY_SLICE_CONTROL = "bt_extra_control"
         private const val KEY_LOADING = "loading_pref"
         private const val KEY_ANCHOR_ROWS = "action_buttons"
+        private const val META_CACHE_TTL_MS = 1500L
         private const val CLS_CONN_PREFS = "com.android.settings.connecteddevice.AdvancedConnectedDeviceDashboardFragment"
         private const val CLS_BT_DEVICE_DETAILS = "com.android.settings.bluetooth.BluetoothDeviceDetailsFragment"
     }

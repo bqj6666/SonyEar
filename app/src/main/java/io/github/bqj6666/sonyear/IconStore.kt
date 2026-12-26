@@ -156,26 +156,26 @@ object IconStore {
     private fun compressBitmapToPng(bitmap: Bitmap): ByteArray {
         val longSide = maxOf(bitmap.width, bitmap.height)
         return encodePng(longSide) { target ->
-            val scale = target.toFloat() / longSide
-            val scaled = if (target < longSide) {
-                Bitmap.createScaledBitmap(
-                    bitmap,
-                    maxOf(1, (bitmap.width * scale).toInt()),
-                    maxOf(1, (bitmap.height * scale).toInt()),
-                    true,
-                )
-            } else {
-                bitmap
-            }
+            val square = Bitmap.createBitmap(target, target, Bitmap.Config.ARGB_8888)
+            val usable = maxOf(1f, target * 0.88f)
+            val scale = usable / longSide.toFloat()
+            val dstW = maxOf(1, Math.round(bitmap.width * scale))
+            val dstH = maxOf(1, Math.round(bitmap.height * scale))
+            val left = (target - dstW) / 2f
+            val top = (target - dstH) / 2f
             try {
+                val canvas = android.graphics.Canvas(square)
+                val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+                val dst = android.graphics.RectF(left, top, left + dstW, top + dstH)
+                canvas.drawBitmap(bitmap, null, dst, paint)
                 ByteArrayOutputStream().use { out ->
-                    if (!scaled.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                    if (!square.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                         throw IOException("PNG encoding failed")
                     }
                     out.toByteArray()
                 }
             } finally {
-                if (scaled !== bitmap) scaled.recycle()
+                square.recycle()
             }
         }
     }

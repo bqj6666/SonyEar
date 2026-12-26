@@ -24,7 +24,9 @@ class HearableSliceProvider : SliceProvider() {
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
         val ctx = requireNotNull(context)
-        if (!isSystemLifecycleCall(Binder.getCallingUid(), method)) HookIpc.enforceCaller(ctx)
+        if (!isSystemLifecycleCall(Binder.getCallingUid(), method)) {
+            HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
+        }
         if (method == "bind_slice") {
             val uri = extras?.getParcelable<Uri>("slice_uri") ?: return null
             if (!isModuleUri(uri)) return null
@@ -32,7 +34,7 @@ class HearableSliceProvider : SliceProvider() {
             val token = Binder.clearCallingIdentity()
             try {
                 for (pkg in ctx.packageManager.getPackagesForUid(caller).orEmpty()) {
-                    if (pkg == HookIpc.SETTINGS || pkg == HookIpc.GMS) {
+                    if (pkg == HookIpc.SETTINGS || pkg == HookIpc.GMS || pkg == HookIpc.SYSTEM_UI) {
                         ctx.getSystemService(SliceManager::class.java).grantSlicePermission(pkg, uri)
                     }
                 }
@@ -46,7 +48,7 @@ class HearableSliceProvider : SliceProvider() {
     @Synchronized
     override fun onBindSlice(sliceUri: Uri, supportedSpecs: Set<SliceSpec>): android.app.slice.Slice? {
         val ctx = requireNotNull(context)
-        HookIpc.enforceCaller(ctx)
+        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         if (!isModuleUri(sliceUri)) return null
         val token = Binder.clearCallingIdentity()
         try {

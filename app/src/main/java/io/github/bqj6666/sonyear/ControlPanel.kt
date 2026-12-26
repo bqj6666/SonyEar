@@ -62,6 +62,8 @@ object ControlPanel {
     const val ROW_VOICE = "sonyear_voice_row"
     const val SWITCH_VOICE = "sonyear_voice_sw"
     const val DIV_AMBIENT = "sonyear_amb_divider"
+    const val DIV_WIND_DSEE = "sonyear_wind_dsee_divider"
+    const val DIV_DSEE_CQ = "sonyear_dsee_cq_divider"
     const val ROW_WIND = "sonyear_wind_row"
     const val SWITCH_WIND = "sonyear_wind_sw"
     const val ROW_DSEE = "sonyear_dsee_row"
@@ -69,6 +71,19 @@ object ControlPanel {
     const val ROW_CQ = "sonyear_cq_row"
     const val CHIP_CQ = "sonyear_cq_chip"
     const val TXT_CQ_VAL = "sonyear_cq_val"
+
+    fun hasVisibleContent(
+        st: State,
+        showAncRow: Boolean,
+        hideNativeDelegatedRows: Boolean,
+    ): Boolean {
+        val showAnc = showAncRow && st.ancSupported
+        val showAmb = st.supportsAmbient && st.ancMode == SonyAncModel.UI_MODE_AMBIENT
+        val showWind = !hideNativeDelegatedRows && st.windSupported
+        val showDsee = !hideNativeDelegatedRows && st.dseeSupported
+        val showCq = st.connQualitySupported
+        return showAnc || showAmb || showWind || showDsee || showCq
+    }
 
     private const val ANC_BTN_SIZE_DP = 48
     private const val ANC_ICON_SIZE_DP = 26
@@ -151,10 +166,23 @@ object ControlPanel {
         cardBg: Int? = null,
         onPickConnQuality: (() -> Unit)? = null,
     ): LinearLayout {
+        val inSettings = cardBg == 0x00000000
+        val rowPadH = if (inSettings) 0 else dp(ctx, 8)
+        val rowPadV = if (inSettings) dp(ctx, 4) else dp(ctx, 6)
+        val iconSize = if (inSettings) dp(ctx, 24) else dp(ctx, 20)
+        val iconMarginEnd = if (inSettings) dp(ctx, 16) else dp(ctx, 12)
+        val labelSp = if (inSettings) 16f else 14f
+        val rowMinH = if (inSettings) dp(ctx, 52) else dp(ctx, 48)
+        val divMarginH = if (inSettings) 0 else dp(ctx, 8)
+
         val card = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             tag = CARD_SONY
-            setPadding(dp(ctx, 8), dp(ctx, 10), dp(ctx, 8), dp(ctx, 10))
+            if (inSettings) {
+                setPadding(0, 0, 0, 0)
+            } else {
+                setPadding(dp(ctx, 8), dp(ctx, 10), dp(ctx, 8), dp(ctx, 10))
+            }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(ctx, M3Ui.RADIUS_CARD).toFloat()
@@ -175,7 +203,7 @@ object ControlPanel {
         val ambHead = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(ctx, 8), dp(ctx, 4), dp(ctx, 8), 0)
+            setPadding(rowPadH, dp(ctx, 4), rowPadH, 0)
         }
         M3Ui.moduleDrawable(ctx, R.drawable.ic_volume_up)?.mutate()?.let { d ->
             ambHead.addView(
@@ -184,8 +212,8 @@ object ControlPanel {
                     setImageDrawable(d)
                     imageTintList = ColorStateList.valueOf(pal.onVariant)
                 },
-                LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)).apply {
-                    marginEnd = dp(ctx, 12)
+                LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                    marginEnd = iconMarginEnd
                 },
             )
         }
@@ -193,7 +221,7 @@ object ControlPanel {
             TextView(ctx).apply {
                 tag = "${BOX_AMBIENT}_label"
                 text = Lang.t(ctx, "环境声等级", "環境聲等級", "Ambient sound level")
-                textSize = 14f
+                textSize = labelSp
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(pal.onSurface)
                 maxLines = 1
@@ -286,6 +314,7 @@ object ControlPanel {
             switchTag = SWITCH_VOICE,
             label = Lang.t(ctx, "关注人声", "關注人聲", "Focus on voice"),
             iconRes = R.drawable.ic_voice,
+            inSettings = inSettings,
         ) { on ->
             callbacks.setAmbientVoiceMode(on)
         }
@@ -298,20 +327,23 @@ object ControlPanel {
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
 
-        val ambDivider = View(ctx).apply {
-            tag = DIV_AMBIENT
-            visibility = View.GONE
-            setBackgroundColor(pal.divider)
+        fun addDivider(divTag: String) {
+            card.addView(
+                View(ctx).apply {
+                    tag = divTag
+                    visibility = View.GONE
+                    setBackgroundColor(pal.divider)
+                },
+                LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, M3Ui.hairline(ctx)).apply {
+                    marginStart = divMarginH
+                    marginEnd = divMarginH
+                    topMargin = dp(ctx, 4)
+                    bottomMargin = dp(ctx, 4)
+                },
+            )
         }
-        card.addView(
-            ambDivider,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, M3Ui.hairline(ctx)).apply {
-                marginStart = dp(ctx, 8)
-                marginEnd = dp(ctx, 8)
-                topMargin = dp(ctx, 4)
-                bottomMargin = dp(ctx, 4)
-            },
-        )
+
+        addDivider(DIV_AMBIENT)
 
         // Wind noise reduction
         val windRow = buildSwitchRow(
@@ -321,6 +353,7 @@ object ControlPanel {
             switchTag = SWITCH_WIND,
             label = Lang.t(ctx, "抗风噪", "抗風噪", "Wind noise reduction"),
             iconRes = R.drawable.ic_air,
+            inSettings = inSettings,
         ) { on ->
             callbacks.setWindNoiseReduction(on)
         }
@@ -328,6 +361,8 @@ object ControlPanel {
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
+
+        addDivider(DIV_WIND_DSEE)
 
         // DSEE
         val dseeRow = buildSwitchRow(
@@ -337,6 +372,7 @@ object ControlPanel {
             switchTag = SWITCH_DSEE,
             label = "DSEE",
             iconRes = R.drawable.ic_dsee,
+            inSettings = inSettings,
         ) { on ->
             callbacks.setDseeEnabled(on)
         }
@@ -345,14 +381,16 @@ object ControlPanel {
             LinearLayout.LayoutParams.WRAP_CONTENT,
         ))
 
+        addDivider(DIV_DSEE_CQ)
+
         // Connection quality selector with tonal pill chip + press ripple + picker dialog
         val cqRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(ctx, 48)
+            minimumHeight = rowMinH
             tag = ROW_CQ
             visibility = View.GONE
-            setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6))
+            setPadding(rowPadH, rowPadV, rowPadH, rowPadV)
             background = M3Ui.roundedPressRipple(ctx, pal, 16, 16)
         }
         customCqPicker[cqRow] = onPickConnQuality != null
@@ -363,8 +401,8 @@ object ControlPanel {
                     setImageDrawable(d)
                     imageTintList = ColorStateList.valueOf(pal.onVariant)
                 },
-                LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)).apply {
-                    marginEnd = dp(ctx, 12)
+                LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                    marginEnd = iconMarginEnd
                 },
             )
         }
@@ -372,7 +410,8 @@ object ControlPanel {
             TextView(ctx).apply {
                 tag = "${ROW_CQ}_label"
                 text = Lang.t(ctx, "连接质量", "連線品質", "Connection quality")
-                textSize = 14f
+                textSize = labelSp
+                typeface = if (inSettings) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
                 setTextColor(pal.onSurface)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -389,7 +428,7 @@ object ControlPanel {
                 setColor(pal.secondaryContainer)
             }
             background = M3Ui.pressRipple(ctx, pill)
-            setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
+            setPadding(dp(ctx, 14), dp(ctx, 6), dp(ctx, 14), dp(ctx, 6))
             addView(
                 TextView(ctx).apply {
                     tag = TXT_CQ_VAL
@@ -438,15 +477,23 @@ object ControlPanel {
         switchTag: String,
         label: String,
         iconRes: Int = 0,
+        inSettings: Boolean = false,
         onToggle: (Boolean) -> Unit,
     ): LinearLayout {
+        val rowPadH = if (inSettings) 0 else dp(ctx, 8)
+        val rowPadV = if (inSettings) dp(ctx, 4) else dp(ctx, 6)
+        val iconSize = if (inSettings) dp(ctx, 24) else dp(ctx, 20)
+        val iconMarginEnd = if (inSettings) dp(ctx, 16) else dp(ctx, 12)
+        val labelSp = if (inSettings) 16f else 14f
+        val rowMinH = if (inSettings) dp(ctx, 52) else dp(ctx, 48)
+
         val row = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(ctx, 48)
+            minimumHeight = rowMinH
             tag = rowTag
             visibility = View.GONE
-            setPadding(dp(ctx, 8), dp(ctx, 6), dp(ctx, 8), dp(ctx, 6))
+            setPadding(rowPadH, rowPadV, rowPadH, rowPadV)
             background = M3Ui.roundedPressRipple(ctx, pal, 16, 16)
         }
         if (iconRes != 0) {
@@ -457,8 +504,8 @@ object ControlPanel {
                         setImageDrawable(d)
                         imageTintList = ColorStateList.valueOf(pal.onVariant)
                     },
-                    LinearLayout.LayoutParams(dp(ctx, 20), dp(ctx, 20)).apply {
-                        marginEnd = dp(ctx, 12)
+                    LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                        marginEnd = iconMarginEnd
                     },
                 )
             }
@@ -467,7 +514,8 @@ object ControlPanel {
             TextView(ctx).apply {
                 tag = "${rowTag}_label"
                 text = label
-                textSize = 14f
+                textSize = labelSp
+                typeface = if (inSettings) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.DEFAULT
                 setTextColor(pal.onSurface)
                 maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
@@ -505,6 +553,7 @@ object ControlPanel {
         st: State,
         callbacks: Callbacks,
         showAncRow: Boolean = true,
+        hideNativeDelegatedRows: Boolean = false,
     ) {
         val ctx = root.context
         val enabled = st.connected && st.ready
@@ -567,29 +616,34 @@ object ControlPanel {
             }
         }
 
-        val hasLowerRows = st.windSupported || st.dseeSupported || st.connQualitySupported
+        val showWind = !hideNativeDelegatedRows && st.windSupported
+        val showDsee = !hideNativeDelegatedRows && st.dseeSupported
+        val showCq = st.connQualitySupported
+        val hasLowerRows = showWind || showDsee || showCq
+
         root.findViewWithTag<View>(DIV_AMBIENT)?.visibility =
             if (showAmb && hasLowerRows) View.VISIBLE else View.GONE
 
         root.findViewWithTag<View>(ROW_WIND)?.let { row ->
-            row.visibility = if (st.windSupported) View.VISIBLE else View.GONE
+            row.visibility = if (showWind) View.VISIBLE else View.GONE
             setSwitchRowState(row, SWITCH_WIND, st.windOn, enabled && st.windSupported)
         }
 
+        root.findViewWithTag<View>(DIV_WIND_DSEE)?.visibility =
+            if (showWind && showDsee) View.VISIBLE else View.GONE
+
         root.findViewWithTag<View>(ROW_DSEE)?.let { row ->
-            row.visibility = if (st.dseeSupported) View.VISIBLE else View.GONE
-            val title = when (st.dseeGen) {
-                "DSEE_HX" -> "DSEE HX"
-                "DSEE_HX_AI" -> "DSEE Extreme"
-                "DSEE_ULTIMATE" -> "DSEE Ultimate"
-                else -> "DSEE"
-            }
+            row.visibility = if (showDsee) View.VISIBLE else View.GONE
+            val title = DeviceSettingsCore.dseeTitle(st.dseeGen)
             row.findViewWithTag<TextView>("${ROW_DSEE}_label")?.text = title
             setSwitchRowState(row, SWITCH_DSEE, st.dseeOn, enabled && st.dseeSupported)
         }
 
+        root.findViewWithTag<View>(DIV_DSEE_CQ)?.visibility =
+            if ((showWind || showDsee) && showCq) View.VISIBLE else View.GONE
+
         root.findViewWithTag<View>(ROW_CQ)?.let { row ->
-            row.visibility = if (st.connQualitySupported) View.VISIBLE else View.GONE
+            row.visibility = if (showCq) View.VISIBLE else View.GONE
             val cqEnabled = enabled && st.connQualitySupported && st.connQualityEnabled && !st.connQualitySwitching
             row.isEnabled = cqEnabled
             row.isClickable = cqEnabled

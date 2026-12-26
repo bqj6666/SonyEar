@@ -29,6 +29,10 @@ object DeviceDetailsPanel {
     @Volatile
     var showAncRow: Boolean = true
 
+    /** Whether Wind / DSEE are delegated to native AOSP ActionSwitchPreference rows. */
+    @Volatile
+    var hideNativeDelegatedRows: Boolean = false
+
     /** Latest known state used as fallback when a recycled/re-created panel attaches. */
     @Volatile
     private var latestState: ControlPanel.State? = null
@@ -50,8 +54,7 @@ object DeviceDetailsPanel {
         val root = LinearLayout(themed).apply {
             orientation = LinearLayout.VERTICAL
             tag = KEY
-            val padV = M3Ui.dp(themed, 8)
-            setPadding(0, padV, 0, padV)
+            setPadding(0, 0, 0, 0)
         }
         hostCtxByRoot[root] = WeakReference(ctx)
 
@@ -195,7 +198,14 @@ object DeviceDetailsPanel {
 
         val cb = callbacksByRoot[root] ?: return
         val pal = paletteByRoot[root] ?: ThemeUtil.Palette(root.context).also { paletteByRoot[root] = it }
-        ControlPanel.refresh(root, pal, state, cb, showAncRow = showAncRow)
+        ControlPanel.refresh(
+            root,
+            pal,
+            state,
+            cb,
+            showAncRow = showAncRow,
+            hideNativeDelegatedRows = hideNativeDelegatedRows,
+        )
     }
 
     fun refreshFromLatest(root: View) {

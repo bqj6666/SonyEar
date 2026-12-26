@@ -194,6 +194,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 AppBackground.MODE_WALLPAPER -> {
                     RootShell.retryNow()
                     AppBackground.setMode(this, AppBackground.MODE_WALLPAPER)
+                    AppBackground.refreshSystemWallpaperAsync(applicationContext, allowRootProbe = true)
                     recreateSmooth()
                 }
             }

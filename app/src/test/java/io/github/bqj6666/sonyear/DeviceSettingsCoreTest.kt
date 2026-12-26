@@ -110,21 +110,64 @@ class DeviceSettingsCoreTest {
         val actionIdx = items.indexOfFirst { it.preferenceKey == "action_buttons" }
         val ancIdx = items.indexOfFirst { it.settingId == DeviceSettingId.DEVICE_SETTING_ID_ANC }
         val panelIdx = items.indexOfFirst { it.preferenceKey == DeviceDetailsPanel.KEY }
+        val windIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_WIND }
+        val dseeIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_DSEE }
+        val openIdx = items.indexOfFirst { it.settingId == DeviceSettingsCore.SETTING_ID_SONY_OPEN_APP }
         assertTrue(actionIdx >= 0)
         assertEquals(actionIdx + 1, ancIdx)
         assertEquals(ancIdx + 1, panelIdx)
+        assertEquals(panelIdx + 1, windIdx)
+        assertEquals(windIdx + 1, dseeIdx)
+        assertEquals(dseeIdx + 1, openIdx)
 
-        val ancItem = items[ancIdx]
-        assertNull(ancItem.preferenceKey)
-        assertEquals(HookIpc.APP, ancItem.packageName)
-        assertEquals(DeviceSettingsProviderService::class.java.name, ancItem.className)
-        assertEquals(DeviceSettingsCore.ACTION_DEVICE_SETTINGS_PROVIDER, ancItem.intentAction)
-        assertFalse(ancItem.isOptional)
+        val providerIds = setOf(
+            DeviceSettingId.DEVICE_SETTING_ID_ANC,
+            DeviceSettingsCore.SETTING_ID_SONY_WIND,
+            DeviceSettingsCore.SETTING_ID_SONY_DSEE,
+            DeviceSettingsCore.SETTING_ID_SONY_OPEN_APP,
+        )
+        val providerItems = items.filter { it.settingId in providerIds }
+        assertEquals(4, providerItems.size)
+        for (item in providerItems) {
+            assertNull(item.preferenceKey)
+            assertEquals(HookIpc.APP, item.packageName)
+            assertEquals(DeviceSettingsProviderService::class.java.name, item.className)
+            assertEquals(DeviceSettingsCore.ACTION_DEVICE_SETTINGS_PROVIDER, item.intentAction)
+            assertFalse(item.isOptional)
+        }
 
-        val builtins = items.filter { it.settingId != DeviceSettingId.DEVICE_SETTING_ID_ANC }
+        val builtins = items.filter { it.settingId !in providerIds }
         assertTrue(builtins.all { it.preferenceKey != null && it.packageName == null && it.className == null && it.intentAction == null })
         assertTrue(builtins.any { it.preferenceKey == "bluetooth_profiles" })
         assertTrue(builtins.any { it.preferenceKey == "device_details_footer" })
+    }
+
+    @Test
+    fun dseeTitle_mapsKnownGenerations() {
+        assertEquals("DSEE HX", DeviceSettingsCore.dseeTitle("DSEE_HX"))
+        assertEquals("DSEE Extreme", DeviceSettingsCore.dseeTitle("DSEE_HX_AI"))
+        assertEquals("DSEE Ultimate", DeviceSettingsCore.dseeTitle("DSEE_ULTIMATE"))
+        assertEquals("DSEE", DeviceSettingsCore.dseeTitle(""))
+        assertEquals("DSEE", DeviceSettingsCore.dseeTitle(null))
+    }
+
+    @Test
+    fun controlPanelHasVisibleContent_respectsNativeDelegation() {
+        val delegatedOnly = ControlPanel.State(
+            connected = true,
+            ready = true,
+            ancSupported = true,
+            ancMode = SonyAncModel.UI_MODE_ANC,
+            supportsAmbient = true,
+            windSupported = true,
+            dseeSupported = true,
+            connQualitySupported = false,
+        )
+        assertFalse(ControlPanel.hasVisibleContent(delegatedOnly, showAncRow = false, hideNativeDelegatedRows = true))
+        assertTrue(ControlPanel.hasVisibleContent(delegatedOnly, showAncRow = false, hideNativeDelegatedRows = false))
+        assertTrue(ControlPanel.hasVisibleContent(delegatedOnly, showAncRow = true, hideNativeDelegatedRows = true))
+        assertTrue(ControlPanel.hasVisibleContent(delegatedOnly.copy(ancMode = SonyAncModel.UI_MODE_AMBIENT), showAncRow = false, hideNativeDelegatedRows = true))
+        assertTrue(ControlPanel.hasVisibleContent(delegatedOnly.copy(connQualitySupported = true), showAncRow = false, hideNativeDelegatedRows = true))
     }
 
     @Test
