@@ -17,6 +17,7 @@
     <queries>
         <package android:name="com.google.android.gms" />
         <package android:name="com.android.settings" />
+        <package android:name="com.android.systemui" />
         <package android:name="com.sony.songpal.mdr" />
     </queries>
 
@@ -54,6 +55,22 @@
             android:name=".HearableSliceProvider"
             android:authorities="io.github.bqj6666.sonyear.slices"
             android:exported="true" />
+
+        <service
+            android:name=".DeviceSettingsConfigService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.bqj6666.sonyear.action.DEVICE_SETTINGS_CONFIG" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".DeviceSettingsProviderService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.bqj6666.sonyear.action.DEVICE_SETTINGS_PROVIDER" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".HeadsetDetectService"

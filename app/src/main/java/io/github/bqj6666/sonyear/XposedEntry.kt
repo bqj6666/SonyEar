@@ -47,6 +47,8 @@ class XposedEntry : XposedModule() {
     @Volatile private var sourceSliceAttached = false
     @Volatile private var activeSliceController: Any? = null
     @Volatile private var activeSliceFrag: Any? = null
+    @Volatile private var nativeDeviceSettingsTargeted = false
+    @Volatile private var loggedNativeMeta = false
 
     private fun xlog(msg: String) {
         Log.d(TAG, msg)
@@ -65,6 +67,8 @@ class XposedEntry : XposedModule() {
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         xlog("onHotReloading: cleaning up")
         clearDetailWatch()
+        nativeDeviceSettingsTargeted = false
+        loggedNativeMeta = false
         runCatching { stopActiveSliceController() }
         runCatching { fastPairHook.unregisterAllReceivers() }
         runCatching { HearableControlHook.shutdownForHotReload() }
@@ -82,20 +86,36 @@ class XposedEntry : XposedModule() {
     }
 
     private fun targetClassLoader(): ClassLoader? = runCatching {
-        val at = Class.forName("android.app.ActivityThread")
-        val app = HookHelper.callStaticMethod(at, "currentApplication") as? Context
-        app?.classLoader
+        currentApplicationContext()?.classLoader
     }.getOrNull()
+
+    private fun currentApplicationContext(): Context? = runCatching {
+        val at = Class.forName("android.app.ActivityThread")
+        HookHelper.callStaticMethod(at, "currentApplication") as? Context
+    }.getOrNull()
+
+    private fun hasNativeDeviceSettings(cl: ClassLoader): Boolean = runCatching {
+        Class.forName(
+            "com.android.settingslib.bluetooth.devicesettings.data.repository.DeviceSettingServiceConnection",
+            false,
+            cl,
+        )
+        true
+    }.getOrDefault(false)
 
     private fun installFor(name: String, cl: ClassLoader) {
         when {
             name.startsWith(HookIpc.SETTINGS) -> {
                 if (name == HookIpc.SETTINGS) runCatching { hookSliceManager() }
+                hookDeviceSettingsMetadata(cl, isSystemUi = false)
                 hookSlicePreferenceGuard(cl)
                 hookSettingsDashboard(cl)
                 hookDevicePanelBind(cl)
                 hookUpdatePreferenceOrder(cl)
                 hookDetailProfileVisibility(cl)
+            }
+            name.startsWith(HookIpc.SYSTEM_UI) -> {
+                hookDeviceSettingsMetadata(cl, isSystemUi = true)
             }
             name.startsWith(HookIpc.GMS) -> {
                 fastPairHook.onGmsLoaded(this, cl)
@@ -104,6 +124,51 @@ class XposedEntry : XposedModule() {
                 SoundConnectHandoverHook.onSoundConnectLoaded(this, cl)
             }
         }
+    }
+
+    private fun hookDeviceSettingsMetadata(cl: ClassLoader, isSystemUi: Boolean) {
+        runCatching {
+            val btCls = Class.forName("com.android.settingslib.bluetooth.BluetoothUtils", true, cl)
+            val m = btCls.getDeclaredMethod(
+                "getFastPairCustomizedField",
+                BluetoothDevice::class.java,
+                String::class.java,
+            )
+            hook(m).intercept { chain ->
+                val fieldKey = chain.args.getOrNull(1) as? String
+                if (fieldKey == null || !DeviceSettingsCore.isConfigMetadataKey(fieldKey)) {
+                    return@intercept chain.proceed()
+                }
+                val resolved = runCatching {
+                    val ctx = settingsCtx ?: currentApplicationContext() ?: return@runCatching null
+                    val dev = chain.args.getOrNull(0) as? BluetoothDevice ?: return@runCatching null
+                    val isSony = SonyDeviceMatcher.isSony(
+                        address = dev.address,
+                        name = runCatching { dev.name }.getOrNull(),
+                    )
+                    if (!isSony) return@runCatching null
+                    val officialEnabled = featEnabled(ctx, "feat_official_panel")
+                    val selfDraw = if (isSystemUi) false else featEnabled(ctx, "feat_detail_anc_selfdraw")
+                    DeviceSettingsCore.resolveMetadataField(
+                        fieldKey = fieldKey,
+                        isSony = true,
+                        officialEnabled = officialEnabled,
+                        selfDrawPanel = selfDraw,
+                        isSystemUi = isSystemUi,
+                    )
+                }.getOrNull()
+                if (resolved != null) {
+                    if (!isSystemUi) nativeDeviceSettingsTargeted = true
+                    if (!loggedNativeMeta) {
+                        loggedNativeMeta = true
+                        xlog("device settings metadata bridged (systemUi=$isSystemUi)")
+                    }
+                    return@intercept HookGuard.safe(chain, resolved)
+                }
+                chain.proceed()
+            }
+            xlog("hookDeviceSettingsMetadata installed (systemUi=$isSystemUi)")
+        }.onFailure { xlog("hookDeviceSettingsMetadata failed (systemUi=$isSystemUi): $it") }
     }
 
     private fun stopActiveSliceController() {
@@ -200,6 +265,8 @@ class XposedEntry : XposedModule() {
                         if (chain.thisObject === lastDetailFrag || chain.thisObject === activeSliceFrag) {
                             stopActiveSliceController()
                             clearDetailWatch()
+                            nativeDeviceSettingsTargeted = false
+                            loggedNativeMeta = false
                             lastDetailFrag = null
                             settingsCtx = null
                         }
@@ -376,6 +443,33 @@ class XposedEntry : XposedModule() {
         }.onFailure { xlog("hookUpdatePreferenceOrder failed: $it") }
     }
 
+    private fun isNativeAncMounted(screen: Any, cat: Any?): Boolean =
+        findPref(screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC) != null ||
+            findPref(screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER) != null
+
+    private fun refreshNativeFallback(cl: ClassLoader, ctx: Context, frag: Any) {
+        runCatching {
+            if (lastDetailFrag !== frag) return
+            val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
+            if (selfDrawPanel || !hasNativeDeviceSettings(cl)) return
+            val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
+            val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
+            val mounted = isNativeAncMounted(screen, cat)
+            val st = fetchDcState(ctx)
+            val needFallback = !mounted && (st == null || (st.connected && st.ready && st.ancSupported))
+            val wantSelfDraw = if (mounted) false else needFallback || !nativeDeviceSettingsTargeted
+            if (DeviceDetailsPanel.showAncRow != wantSelfDraw) {
+                DeviceDetailsPanel.showAncRow = wantSelfDraw
+                xlog("native ANC check: mounted=$mounted targeted=$nativeDeviceSettingsTargeted -> selfDraw=$wantSelfDraw")
+            }
+            if (st != null) {
+                val hostView = HookHelper.callMethod(frag, "getView") as? View
+                if (hostView != null) DeviceDetailsPanel.refreshAll(hostView.rootView, st)
+            }
+            placeOurRows(screen)
+        }
+    }
+
     private fun showOfficialExtras(cl: ClassLoader, frag: Any) {
         val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
         lastDetailFrag = frag
@@ -385,33 +479,39 @@ class XposedEntry : XposedModule() {
         val devAddr = detailDeviceAddress(frag)
         val devName = detailDeviceName(frag)
         val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
+        val nativeSupported = hasNativeDeviceSettings(cl)
 
         if (selfDrawPanel) {
             stopActiveSliceController()
-        } else if (activeSliceFrag !== frag || !sourceSliceAttached) {
-            val dev = detailDevice(frag)
-            val synthGms = if (!devAddr.isNullOrEmpty()) {
-                Uri.parse(
-                    "content://com.google.android.gms.nearby.fastpair/hearable_control?address=" +
-                        devAddr + "&view_width=" + ctx.resources.displayMetrics.widthPixels,
-                )
-            } else null
-            val gmsUri = controlSliceUri(cl, ctx, dev) ?: synthGms
-            val useGms = gmsUri != null && sliceHasContent(ctx, gmsUri)
-            val targetUri = if (useGms) gmsUri else {
-                devAddr?.let {
-                    Uri.parse("${HearableSliceProvider.uriFor(it, devName)}&v=${System.currentTimeMillis()}")
+            DeviceDetailsPanel.showAncRow = true
+        } else if (nativeSupported) {
+            stopActiveSliceController()
+            val mounted = isNativeAncMounted(screen, cat)
+            DeviceDetailsPanel.showAncRow = !mounted && !nativeDeviceSettingsTargeted
+        } else {
+            if (activeSliceFrag !== frag || !sourceSliceAttached) {
+                val dev = detailDevice(frag)
+                val synthGms = if (!devAddr.isNullOrEmpty()) {
+                    Uri.parse(
+                        "content://com.google.android.gms.nearby.fastpair/hearable_control?address=" +
+                            devAddr + "&view_width=" + ctx.resources.displayMetrics.widthPixels,
+                    )
+                } else null
+                val gmsUri = controlSliceUri(cl, ctx, dev) ?: synthGms
+                val useGms = gmsUri != null && sliceHasContent(ctx, gmsUri)
+                val targetUri = if (useGms) gmsUri else {
+                    devAddr?.let {
+                        Uri.parse("${HearableSliceProvider.uriFor(it, devName)}&v=${System.currentTimeMillis()}")
+                    }
+                }
+                if (targetUri != null) {
+                    attachControlSlice(cl, ctx, frag, screen, cat, targetUri)
+                } else {
+                    stopActiveSliceController()
                 }
             }
-            if (targetUri != null) {
-                attachControlSlice(cl, ctx, frag, screen, cat, targetUri)
-            } else {
-                stopActiveSliceController()
-            }
+            DeviceDetailsPanel.showAncRow = !sourceSliceAttached
         }
-
-        val effectiveSelfDrawAnc = selfDrawPanel || !sourceSliceAttached
-        DeviceDetailsPanel.showAncRow = effectiveSelfDrawAnc
 
         applyControlSliceState(cl, ctx, frag)
         watchDetailState(cl, ctx, frag)
@@ -427,8 +527,14 @@ class XposedEntry : XposedModule() {
         hostView?.postDelayed({ normalizePanelRows(hostView) }, 1200L)
         repairListOrder(hostView)
         val ui = Handler(Looper.getMainLooper())
-        ui.postDelayed({ repairListOrder(hostView) }, 400L)
-        ui.postDelayed({ repairListOrder(hostView) }, 1200L)
+        ui.postDelayed({
+            if (nativeSupported && !selfDrawPanel) refreshNativeFallback(cl, ctx, frag)
+            repairListOrder(hostView)
+        }, 400L)
+        ui.postDelayed({
+            if (nativeSupported && !selfDrawPanel) refreshNativeFallback(cl, ctx, frag)
+            repairListOrder(hostView)
+        }, 1200L)
     }
 
     private fun findPref(screen: Any, cat: Any?, key: String): Any? =
@@ -439,15 +545,21 @@ class XposedEntry : XposedModule() {
         runCatching {
             val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
             val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
+            val nativeSupported = hasNativeDeviceSettings(cl)
             val st = fetchDcState(ctx)
             val connected = st?.connected == true
             val ready = st?.ready == true
             val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
 
+            val nativeAncMounted = isNativeAncMounted(screen, cat)
+            if (!selfDrawPanel && nativeSupported && nativeAncMounted) {
+                DeviceDetailsPanel.showAncRow = false
+            }
+
             val slicePref = findPref(screen, cat, KEY_SLICE_CONTROL)
             val loadingPref = findPref(screen, cat, KEY_LOADING)
             val panelPref = findPref(screen, cat, DeviceDetailsPanel.KEY)
-            val hasSlice = !selfDrawPanel && slicePref != null &&
+            val hasSlice = !selfDrawPanel && !nativeSupported && slicePref != null &&
                 (sourceSliceAttached || controlSliceUri(cl, ctx, detailDevice(frag)) != null)
 
             val showSlice = hasSlice && connected && ready
@@ -532,6 +644,19 @@ class XposedEntry : XposedModule() {
 
     private fun placeOurRows(screen: Any) {
         runCatching {
+            val nativeAnchor = HookHelper.callMethod(screen, "findPreference", DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER)
+                ?: HookHelper.callMethod(screen, "findPreference", DeviceSettingsCore.PREF_KEY_NATIVE_ANC)
+            if (nativeAnchor != null) {
+                val base = (HookHelper.callMethod(nativeAnchor, "getOrder") as? Int) ?: return
+                val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY) ?: return
+                val parent = HookHelper.callMethod(panelPref, "getParent")
+                if (parent != null) {
+                    HookHelper.callMethod(parent, "removePreference", panelPref)
+                }
+                HookHelper.callMethod(panelPref, "setOrder", base + 1)
+                HookHelper.callMethod(screen, "addPreference", panelPref)
+                return
+            }
             val anchor = HookHelper.callMethod(screen, "findPreference", KEY_ANCHOR_ROWS) ?: return
             val base = (HookHelper.callMethod(anchor, "getOrder") as? Int) ?: return
             var next = base + 1

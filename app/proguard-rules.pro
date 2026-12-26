@@ -18,6 +18,9 @@
 # 3. Cross-process ContentProviders & manifest components
 -keep class io.github.bqj6666.sonyear.PrefsProvider { *; }
 -keep class io.github.bqj6666.sonyear.HearableSliceProvider { *; }
+-keep class io.github.bqj6666.sonyear.DeviceSettingsConfigService { *; }
+-keep class io.github.bqj6666.sonyear.DeviceSettingsProviderService { *; }
+-keep class com.android.settingslib.bluetooth.devicesettings.** { *; }
 -keep class io.github.bqj6666.sonyear.MainActivity { *; }
 -keep class io.github.bqj6666.sonyear.PermissionActivity { *; }
 -keep class io.github.bqj6666.sonyear.OnboardingActivity { *; }

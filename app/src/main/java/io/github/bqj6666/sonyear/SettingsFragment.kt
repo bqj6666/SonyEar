@@ -242,7 +242,7 @@ class SettingsFragment : Fragment() {
 
         val styleItems = arrayOf(
             Lang.t(act, "自绘面板", "自繪面板", "Custom panel"),
-            Lang.t(act, "官方面板", "官方面板", "Official slice"),
+            Lang.t(act, "官方面板", "官方面板", "Official panel"),
         )
         val rowStyle = M3Ui.dropdownRow(
             act, pal,

@@ -8,6 +8,7 @@ class HookIpcTest {
     private val ownUid = 10100
     private val gmsUid = 10020
     private val settingsUid = 1000
+    private val sysUiUid = 10050
     private val scUid = 10200
     private val evilUid = 10999
 
@@ -15,6 +16,7 @@ class HookIpcTest {
         when (pkg) {
             HookIpc.GMS -> gmsUid
             HookIpc.SETTINGS -> settingsUid
+            HookIpc.SYSTEM_UI -> sysUiUid
             HookIpc.SOUND_CONNECT -> scUid
             else -> throw IllegalArgumentException("unknown $pkg")
         }
@@ -22,29 +24,35 @@ class HookIpcTest {
 
     @Test
     fun allowsOwnUidAlways() {
-        assertTrue(HookIpc.allows(ownUid, ownUid, allowSettings = false, allowSoundConnect = false, resolver))
+        assertTrue(HookIpc.allows(ownUid, ownUid, allowSettings = false, allowSoundConnect = false, installedUid = resolver))
     }
 
     @Test
     fun allowsGmsAlways() {
-        assertTrue(HookIpc.allows(gmsUid, ownUid, allowSettings = false, allowSoundConnect = false, resolver))
+        assertTrue(HookIpc.allows(gmsUid, ownUid, allowSettings = false, allowSoundConnect = false, installedUid = resolver))
     }
 
     @Test
     fun respectsSettingsFlag() {
-        assertTrue(HookIpc.allows(settingsUid, ownUid, allowSettings = true, allowSoundConnect = false, resolver))
-        assertFalse(HookIpc.allows(settingsUid, ownUid, allowSettings = false, allowSoundConnect = false, resolver))
+        assertTrue(HookIpc.allows(settingsUid, ownUid, allowSettings = true, allowSoundConnect = false, installedUid = resolver))
+        assertFalse(HookIpc.allows(settingsUid, ownUid, allowSettings = false, allowSoundConnect = false, installedUid = resolver))
     }
 
     @Test
     fun respectsSoundConnectFlag() {
-        assertTrue(HookIpc.allows(scUid, ownUid, allowSettings = false, allowSoundConnect = true, resolver))
-        assertFalse(HookIpc.allows(scUid, ownUid, allowSettings = true, allowSoundConnect = false, resolver))
+        assertTrue(HookIpc.allows(scUid, ownUid, allowSettings = false, allowSoundConnect = true, installedUid = resolver))
+        assertFalse(HookIpc.allows(scUid, ownUid, allowSettings = true, allowSoundConnect = false, installedUid = resolver))
+    }
+
+    @Test
+    fun respectsSystemUiFlag() {
+        assertTrue(HookIpc.allows(sysUiUid, ownUid, allowSettings = false, allowSoundConnect = false, allowSystemUi = true, installedUid = resolver))
+        assertFalse(HookIpc.allows(sysUiUid, ownUid, allowSettings = true, allowSoundConnect = true, allowSystemUi = false, installedUid = resolver))
     }
 
     @Test
     fun rejectsUntrustedUid() {
-        assertFalse(HookIpc.allows(evilUid, ownUid, allowSettings = true, allowSoundConnect = true, resolver))
+        assertFalse(HookIpc.allows(evilUid, ownUid, allowSettings = true, allowSoundConnect = true, allowSystemUi = true, installedUid = resolver))
     }
 
     @Test

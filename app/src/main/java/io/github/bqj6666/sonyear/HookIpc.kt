@@ -14,6 +14,7 @@ internal object HookIpc {
     const val APP = "io.github.bqj6666.sonyear"
     const val GMS = "com.google.android.gms"
     const val SETTINGS = "com.android.settings"
+    const val SYSTEM_UI = "com.android.systemui"
     const val SOUND_CONNECT = "com.sony.songpal.mdr"
     const val PERMISSION = "$APP.permission.HOOK_IPC"
     const val EVENT = "hook_event"
@@ -22,8 +23,9 @@ internal object HookIpc {
         context: Context,
         allowSettings: Boolean = true,
         allowSoundConnect: Boolean = false,
+        allowSystemUi: Boolean = false,
     ) {
-        if (!allows(Binder.getCallingUid(), Process.myUid(), allowSettings, allowSoundConnect) { pkg ->
+        if (!allows(Binder.getCallingUid(), Process.myUid(), allowSettings, allowSoundConnect, allowSystemUi) { pkg ->
                 @Suppress("DEPRECATION")
                 context.packageManager.getApplicationInfo(pkg, 0).uid
             }
@@ -37,6 +39,7 @@ internal object HookIpc {
         ownUid: Int,
         allowSettings: Boolean,
         allowSoundConnect: Boolean = false,
+        allowSystemUi: Boolean = false,
         installedUid: (String) -> Int,
     ): Boolean {
         if (uid == ownUid) return true
@@ -44,6 +47,7 @@ internal object HookIpc {
             add(GMS)
             if (allowSettings) add(SETTINGS)
             if (allowSoundConnect) add(SOUND_CONNECT)
+            if (allowSystemUi) add(SYSTEM_UI)
         }
         return allowed.any { pkg ->
             try {

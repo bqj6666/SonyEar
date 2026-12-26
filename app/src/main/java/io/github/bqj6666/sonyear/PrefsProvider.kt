@@ -35,7 +35,7 @@ class PrefsProvider : ContentProvider() {
         sortOrder: String?,
     ): Cursor? {
         val ctx = requireNotNull(context)
-        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false)
+        HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
         val key = uri.lastPathSegment ?: return null
         if (key == "dc_cmd") {
             val token = Binder.clearCallingIdentity()
