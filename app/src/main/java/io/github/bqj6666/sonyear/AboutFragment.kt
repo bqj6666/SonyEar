@@ -500,7 +500,7 @@ class AboutFragment : Fragment() {
             M3Ui.listRow(
                 act, pal, R.drawable.ic_group,
                 Lang.t("致谢", "致謝", "Credits"),
-                "SonyPods · FxxkMoondrop",
+                "SonyPods",
                 null,
                 null
             ),

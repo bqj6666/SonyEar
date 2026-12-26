@@ -1,25 +1,145 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 耳机 + 均衡器（细线条、留白版）：图形整体 1.08 放大，三柱拉开间距 -->
+<!-- SonyEar foreground: sculpted studio headphones with champagne-gold ANC acoustic wave core (within 66dp safe zone) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-  <group android:scaleX="1.08" android:scaleY="1.08" android:pivotX="54" android:pivotY="54">
-    <!-- 头梁：深色描边 + 白色主线 -->
-    <path android:pathData="M33,52 a21,21 0 0 1 42,0"
-        android:strokeColor="#FF3F2F70" android:strokeWidth="8" android:strokeLineCap="round" android:fillColor="#00000000" />
-    <path android:pathData="M33,52 a21,21 0 0 1 42,0"
-        android:strokeColor="#FFFFFFFF" android:strokeWidth="5" android:strokeLineCap="round" android:fillColor="#00000000" />
-    <!-- 左右耳罩 -->
-    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FF3F2F70" android:strokeWidth="1.6"
-        android:pathData="M32,50 H34 A3.5,3.5 0 0 1 37.5,53.5 V59.5 A3.5,3.5 0 0 1 34,63 H32 A3.5,3.5 0 0 1 28.5,59.5 V53.5 A3.5,3.5 0 0 1 32,50 Z" />
-    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FF3F2F70" android:strokeWidth="1.6"
-        android:pathData="M74,50 H76 A3.5,3.5 0 0 1 79.5,53.5 V59.5 A3.5,3.5 0 0 1 76,63 H74 A3.5,3.5 0 0 1 70.5,59.5 V53.5 A3.5,3.5 0 0 1 74,50 Z" />
-    <!-- 三段均衡柱：更细(4.5) 更分散(间隙3.5) 更长 -->
-    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FF3F2F70" android:strokeWidth="1.2"
-        android:pathData="M46,60 a2.25,2.25 0 0 1 2.25,2.25 v7.5 a2.25,2.25 0 0 1 -4.5,0 v-7.5 a2.25,2.25 0 0 1 2.25,-2.25 Z" />
-    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FF3F2F70" android:strokeWidth="1.2"
-        android:pathData="M54,52 a2.25,2.25 0 0 1 2.25,2.25 v15.5 a2.25,2.25 0 0 1 -4.5,0 v-15.5 a2.25,2.25 0 0 1 2.25,-2.25 Z" />
-    <path android:fillColor="#FFFFFFFF" android:strokeColor="#FF3F2F70" android:strokeWidth="1.2"
-        android:pathData="M62,57 a2.25,2.25 0 0 1 2.25,2.25 v10.5 a2.25,2.25 0 0 1 -4.5,0 v-10.5 a2.25,2.25 0 0 1 2.25,-2.25 Z" />
-  </group>
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Subtle depth shadow -->
+    <group android:translateY="1.4">
+        <path
+            android:fillColor="#38060D1E"
+            android:pathData="M31.5,60.5 L31.5,58.0 A22.5,24.5 0 0,1 76.5,58.0 L76.5,60.5 L73.2,60.5 L73.2,58.0 A19.2,19.7 0 0,0 34.8,58.0 L34.8,60.5 Z" />
+        <path
+            android:fillColor="#38060D1E"
+            android:pathData="M34.1,54.0 H36.0 A3.2,3.2 0 0,1 39.2,57.2 V70.3 A3.2,3.2 0 0,1 36.0,73.5 H34.1 A5.1,5.1 0 0,1 29.0,68.4 V59.1 A5.1,5.1 0 0,1 34.1,54.0 Z" />
+        <path
+            android:fillColor="#38060D1E"
+            android:pathData="M73.9,54.0 H72.0 A3.2,3.2 0 0,0 68.8,57.2 V70.3 A3.2,3.2 0 0,0 72.0,73.5 H73.9 A5.1,5.1 0 0,0 79.0,68.4 V59.1 A5.1,5.1 0 0,0 73.9,54.0 Z" />
+        <path
+            android:fillColor="#26060D1E"
+            android:pathData="M54,60.5 A3.0,3.0 0 1,0 54,66.5 A3.0,3.0 0 1,0 54,60.5 Z" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#26060D1E"
+            android:strokeWidth="2.8"
+            android:strokeLineCap="round"
+            android:pathData="M48.60,57.07 A8.4,8.4 0 0,0 48.60,69.93" />
+        <path
+            android:fillColor="#00000000"
+            android:strokeColor="#26060D1E"
+            android:strokeWidth="2.8"
+            android:strokeLineCap="round"
+            android:pathData="M59.40,57.07 A8.4,8.4 0 0,1 59.40,69.93" />
+    </group>
+
+    <!-- Sculpted tapered headband arch -->
+    <path android:pathData="M31.5,60.5 L31.5,58.0 A22.5,24.5 0 0,1 76.5,58.0 L76.5,60.5 L73.2,60.5 L73.2,58.0 A19.2,19.7 0 0,0 34.8,58.0 L34.8,60.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="33.5"
+                android:endX="54"
+                android:endY="60.5">
+                <item android:offset="0" android:color="#FFFFFFFF" />
+                <item android:offset="1" android:color="#FFE2EAF8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Left studio earcup -->
+    <path android:pathData="M34.1,54.0 H36.0 A3.2,3.2 0 0,1 39.2,57.2 V70.3 A3.2,3.2 0 0,1 36.0,73.5 H34.1 A5.1,5.1 0 0,1 29.0,68.4 V59.1 A5.1,5.1 0 0,1 34.1,54.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="34"
+                android:startY="54"
+                android:endX="34"
+                android:endY="73.5">
+                <item android:offset="0" android:color="#FFFAFCFF" />
+                <item android:offset="1" android:color="#FFDCE5F5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Left inner earpad cushion accent -->
+    <path
+        android:fillColor="#29243E73"
+        android:pathData="M37.2,56.5 A1.2,1.2 0 0,1 38.4,57.7 V69.8 A1.2,1.2 0 0,1 36.0,69.8 V57.7 A1.2,1.2 0 0,1 37.2,56.5 Z" />
+    <!-- Left champagne-gold metallic accent bar -->
+    <path android:pathData="M32.0,60.6 A1.0,1.0 0 0,1 33.0,61.6 V66.0 A1.0,1.0 0 0,1 31.0,66.0 V61.6 A1.0,1.0 0 0,1 32.0,60.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="32"
+                android:startY="60.6"
+                android:endX="32"
+                android:endY="67.0">
+                <item android:offset="0" android:color="#FFF0CE8C" />
+                <item android:offset="1" android:color="#FFCFA054" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Right studio earcup -->
+    <path android:pathData="M73.9,54.0 H72.0 A3.2,3.2 0 0,0 68.8,57.2 V70.3 A3.2,3.2 0 0,0 72.0,73.5 H73.9 A5.1,5.1 0 0,0 79.0,68.4 V59.1 A5.1,5.1 0 0,0 73.9,54.0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="74"
+                android:startY="54"
+                android:endX="74"
+                android:endY="73.5">
+                <item android:offset="0" android:color="#FFFAFCFF" />
+                <item android:offset="1" android:color="#FFDCE5F5" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- Right inner earpad cushion accent -->
+    <path
+        android:fillColor="#29243E73"
+        android:pathData="M70.8,56.5 A1.2,1.2 0 0,1 72.0,57.7 V69.8 A1.2,1.2 0 0,1 69.6,69.8 V57.7 A1.2,1.2 0 0,1 70.8,56.5 Z" />
+    <!-- Right champagne-gold metallic accent bar -->
+    <path android:pathData="M76.0,60.6 A1.0,1.0 0 0,1 77.0,61.6 V66.0 A1.0,1.0 0 0,1 75.0,66.0 V61.6 A1.0,1.0 0 0,1 76.0,60.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="76"
+                android:startY="60.6"
+                android:endX="76"
+                android:endY="67.0">
+                <item android:offset="0" android:color="#FFF0CE8C" />
+                <item android:offset="1" android:color="#FFCFA054" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Center ANC acoustic wave emblem -->
+    <path android:pathData="M54,60.5 A3.0,3.0 0 1,0 54,66.5 A3.0,3.0 0 1,0 54,60.5 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="60.5"
+                android:endX="54"
+                android:endY="66.5">
+                <item android:offset="0" android:color="#FFF9E0A8" />
+                <item android:offset="1" android:color="#FFD5A253" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFEBC783"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M48.60,57.07 A8.4,8.4 0 0,0 48.60,69.93" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFEBC783"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M59.40,57.07 A8.4,8.4 0 0,1 59.40,69.93" />
 </vector>

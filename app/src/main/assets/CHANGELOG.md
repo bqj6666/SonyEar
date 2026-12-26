@@ -15,11 +15,10 @@
 
 ### 开源致谢（GNU GPLv3）
 - **Mercury000 / SonyPods**：提供解耦的 Sony Tandem v1/v2 协议引擎、能力探测、蓝牙传输层与协议测试。
-- **bqj6666 / FxxkMoondrop**：提供 Material 3 Expressive 界面、App 进程架构、IPC 安全模型与 AOSP Hook 基础。
 
 ### Summary (EN)
 - Initial SonyEar v1.0.0 release with a no-root AOSP Sony Tandem v1/v2 engine (SPP/BLE GATT auto-routing, capability probe & cache), adaptive battery, ANC/ambient controls, EQ/DSEE/LC3, multipoint, gestures, ongoing notification, and QS tile.
 - Material 3 Expressive UI with frosted glass cards, segmented groups, custom background/wallpaper blur, and zh-CN / zh-TW / EN localization.
 - Optional LSPosed hooks for `com.google.android.gms` (Fast Pair popup & Hearable Controls bridge), `com.android.settings` (Bluetooth Details panel & Slice fallback), and `com.sony.songpal.mdr` (Sound Connect automatic handover).
 - Fixed AOSP GATT MTU/close lifecycle, API 32 callbacks, SPP SDP fallback, and connection/popup race conditions.
-- Licensed under GNU GPLv3, building upon `Mercury000/SonyPods` and `bqj6666/FxxkMoondrop`.
+- Licensed under GNU GPLv3, building upon `Mercury000/SonyPods`.

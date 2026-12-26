@@ -41,6 +41,5 @@ Requires **JDK 21** and **Android SDK Platform 37.0** (`compileSdk = 37`, `minSd
 
 SonyEar is licensed under the **GNU General Public License v3.0** (`LICENSE`).
 
-It builds upon two GPLv3 open-source projects:
+It builds upon the GPLv3 open-source project:
 - **[Mercury000/SonyPods](https://github.com/Mercury000/SonyPods)** — Decoupled Sony Tandem v1/v2 protocol engine, capability probing, BLE/SPP transport, and protocol unit tests (`dev.sonypods.*`).
-- **[bqj6666/FxxkMoondrop](https://github.com/bqj6666/FxxkMoondrop)** — Material 3 Expressive UI engine, App-process service architecture, IPC security model (`HookIpc`), and AOSP GMS/Settings LSPosed hook foundation (`io.github.bqj6666.sonyear.*`).
