@@ -529,7 +529,10 @@ object SonyTandemHeadphoneAdapter : HeadphoneAdapter {
         when (preset) {
             EqPresetId.CUSTOM,
             EqPresetId.USER_SETTING1,
-            EqPresetId.USER_SETTING2 -> preset
+            EqPresetId.USER_SETTING2,
+            EqPresetId.USER_SETTING3,
+            EqPresetId.USER_SETTING4,
+            EqPresetId.USER_SETTING5 -> preset
             else -> EqPresetId.CUSTOM
         }
 

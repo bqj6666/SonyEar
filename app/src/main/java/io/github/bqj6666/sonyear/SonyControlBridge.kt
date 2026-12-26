@@ -67,6 +67,9 @@ object SonyControlBridge {
     fun setCustomEqBand(index: Int, level: Int) = SonyEngineManager.setCustomEqBand(index, level)
 
     @JvmStatic
+    fun resetCustomEqToFlat() = SonyEngineManager.resetCustomEqToFlat()
+
+    @JvmStatic
     fun setMultipointEnabled(enabled: Boolean) = SonyEngineManager.setMultipointEnabled(enabled)
 
     @JvmStatic

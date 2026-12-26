@@ -13,6 +13,7 @@ import dev.sonypods.data.DebugLogEntry
 import dev.sonypods.data.SonyHeadphoneRepository
 import dev.sonypods.data.SonyHeadphoneUiState
 import dev.sonypods.device.SonyDeviceService
+import dev.sonypods.headphones.HeadphoneAdapterRegistry
 import dev.sonypods.headphones.HeadphoneFeature
 import dev.sonypods.headphones.HeadphoneFormFactor
 import dev.sonypods.protocol.ConnectionQualityMode
@@ -41,8 +42,8 @@ object SonyEngineManager {
     private const val RELEASE_GRACE_MS = 2_000L
     const val ACTION_STATE_UPDATED = "io.github.bqj6666.sonyear.STATE_UPDATED"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope by lazy { CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate) }
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private val _state = MutableStateFlow(SonyHeadphoneUiState())
     val state: StateFlow<SonyHeadphoneUiState> = _state.asStateFlow()
 
@@ -222,11 +223,13 @@ object SonyEngineManager {
     fun connectedName(): String? =
         _state.value.connectedDevice?.name ?: _state.value.deviceInfo.modelName
 
+    fun currentState(): SonyHeadphoneUiState = repo?.state?.value ?: _state.value
+
     fun supportsFeature(s: SonyHeadphoneUiState, feature: HeadphoneFeature): Boolean =
         s.connectedProfile?.supports(feature) == true
 
     fun canWriteFeature(s: SonyHeadphoneUiState, feature: HeadphoneFeature): Boolean =
-        s.connectedProfile?.let { it.supports(feature) && (it.bindingFor(feature)?.writableTypes?.isNotEmpty() ?: true) } == true
+        s.connectedProfile?.let { HeadphoneAdapterRegistry.canWrite(it, feature) } == true
 
     private fun matchesAddress(stored: String?, candidate: String?): Boolean {
         val a = stored?.trim()?.uppercase()?.takeIf { it.isNotEmpty() } ?: return false
@@ -389,6 +392,7 @@ object SonyEngineManager {
     fun setEqPreset(preset: EqPresetId) { repo?.setEqPreset(preset) }
     fun setClearBass(level: Int) { repo?.setClearBass(level) }
     fun setCustomEqBand(index: Int, level: Int) { repo?.setCustomEqBand(index, level) }
+    fun resetCustomEqToFlat() { repo?.resetCustomEqToFlat() }
     fun setMultipointEnabled(enabled: Boolean) { repo?.setMultipointEnabled(enabled) }
     fun replyMultipointAlert(positive: Boolean) { repo?.replyMultipointAlert(positive) }
     fun setMultipointPairingMode(enabled: Boolean) { repo?.setMultipointPairingMode(enabled) }

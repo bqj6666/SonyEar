@@ -16,7 +16,9 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.annotation.SuppressLint
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
@@ -31,6 +33,7 @@ import com.google.android.material.loadingindicator.LoadingIndicator
 import com.google.android.material.slider.Slider
 import dev.sonypods.data.SonyHeadphoneUiState
 import dev.sonypods.headphones.HeadphoneFeature
+import dev.sonypods.protocol.EqEbbInquiredType
 import dev.sonypods.protocol.EqPresetId
 
 /**
@@ -83,7 +86,7 @@ class EqEditorActivity : BaseActivity() {
     private val stateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (isFinishing || isDestroyed) return
-            render(SonyEngineManager.state.value)
+            render(SonyEngineManager.currentState())
         }
     }
 
@@ -243,6 +246,12 @@ class EqEditorActivity : BaseActivity() {
                     }
                 }
             })
+            setOnTouchListener { _, ev ->
+                if (ev.actionMasked == MotionEvent.ACTION_CANCEL && draggingSlider === this) {
+                    draggingSlider = null
+                }
+                false
+            }
         }
         clearBassRow.addView(clearBassSlider, LinearLayout.LayoutParams(-1, -2))
         clearBassCardWrap = M3Ui.groupCard(this, pal, clearBassRow)
@@ -328,7 +337,7 @@ class EqEditorActivity : BaseActivity() {
         page.sv.addView(body, LinearLayout.LayoutParams(-1, -2))
         setContentView(page.container)
         M3Ui.fitSystemBars(this, pal)
-        render(SonyEngineManager.state.value)
+        render(SonyEngineManager.currentState())
     }
 
     override fun onResume() {
@@ -340,7 +349,7 @@ class EqEditorActivity : BaseActivity() {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(stateReceiver, filter)
         }
-        render(SonyEngineManager.state.value)
+        render(SonyEngineManager.currentState())
     }
 
     override fun onPause() {
@@ -372,23 +381,10 @@ class EqEditorActivity : BaseActivity() {
     }
 
     private fun resetToFlat() {
-        val s = SonyEngineManager.state.value
+        val s = SonyEngineManager.currentState()
         if (s.connectedDevice == null || !s.deviceInfo.protocolReady) return
-        val cap = s.eqUiCapability
-        val hasCb = cap?.hasClearBass == true
-        val canWriteCb = hasCb && SonyEngineManager.canWriteFeature(s, HeadphoneFeature.CLEAR_BASS)
-        val canWriteEq = SonyEngineManager.canWriteFeature(s, HeadphoneFeature.EQ)
-        if (canWriteCb && (s.eqState.clearBass ?: 0) != 0) {
-            SonyControlBridge.setClearBass(0)
-        }
-        if (canWriteEq) {
-            s.eqState.bandSteps.forEachIndexed { idx, value ->
-                if (value != 0) {
-                    SonyControlBridge.setCustomEqBand(idx, 0)
-                }
-            }
-        }
-        render(SonyEngineManager.state.value)
+        SonyControlBridge.resetCustomEqToFlat()
+        render(SonyEngineManager.currentState())
     }
 
     private fun Slider.applyRangeAndValue(min: Float, max: Float, target: Float) {
@@ -480,6 +476,11 @@ class EqEditorActivity : BaseActivity() {
         val protocolReady = s.deviceInfo.protocolReady
         val canWriteEq = protocolReady && SonyEngineManager.canWriteFeature(s, HeadphoneFeature.EQ)
         val canWriteCb = protocolReady && SonyEngineManager.canWriteFeature(s, HeadphoneFeature.CLEAR_BASS)
+        val writeType = s.connectedProfile?.capabilities?.eqConfig?.writeInquiredType
+        val canEditBands = canWriteEq && writeType !in setOf(
+            EqEbbInquiredType.PRESET_EQ_NONCUSTOMIZABLE,
+            EqEbbInquiredType.SOUND_EFFECT,
+        )
 
         // Presets chip strip (rebuild only when list changes so press morph springs animate cleanly)
         val hasPresets = presets.isNotEmpty()
@@ -498,8 +499,11 @@ class EqEditorActivity : BaseActivity() {
                         enabled = canWriteEq,
                         preset = preset,
                     ) {
-                        SonyControlBridge.setEqPreset(preset)
-                        render(SonyEngineManager.state.value)
+                        val currentActive = SonyEngineManager.currentState().eqState.preset
+                        if (preset != currentActive) {
+                            SonyControlBridge.setEqPreset(preset)
+                        }
+                        render(SonyEngineManager.currentState())
                     }
                     presetButtons[preset] = btn
                     presetRow.addView(btn, LinearLayout.LayoutParams(-2, -2).apply {
@@ -602,6 +606,12 @@ class EqEditorActivity : BaseActivity() {
                                     }
                                 }
                             })
+                            setOnTouchListener { _, ev ->
+                                if (ev.actionMasked == MotionEvent.ACTION_CANCEL && draggingSlider === this) {
+                                    draggingSlider = null
+                                }
+                                false
+                            }
                         }
                         row.addView(slider, LinearLayout.LayoutParams(-1, -2))
                         bandsBox.addView(row, LinearLayout.LayoutParams(-1, -2))
@@ -621,7 +631,7 @@ class EqEditorActivity : BaseActivity() {
 
                 for (i in bandSliders.indices) {
                     val sl = bandSliders[i]
-                    sl.isEnabled = canWriteEq && i in bands.indices
+                    sl.isEnabled = canEditBands && (i in bands.indices || (cap != null && i < cap.visibleBandCount))
                     if (draggingSlider !== sl) {
                         val v = (bands.getOrNull(i) ?: 0).coerceIn(bandRange.first, bandRange.last)
                         sl.applyRangeAndValue(
@@ -650,7 +660,7 @@ class EqEditorActivity : BaseActivity() {
         }
 
         val hasNonZeroClearBass = hasCb && canWriteCb && (s.eqState.clearBass ?: 0) != 0
-        val hasNonZeroBand = canWriteEq && s.eqState.bandSteps.any { it != 0 }
+        val hasNonZeroBand = canEditBands && s.eqState.bandSteps.any { it != 0 }
         val canReset = hasNonZeroClearBass || hasNonZeroBand
         resetBtn.isEnabled = canReset
         resetBtn.alpha = if (canReset) 1f else 0.38f
@@ -701,7 +711,7 @@ class EqEditorActivity : BaseActivity() {
             setOnClickListener {
                 onClick()
                 // Keep chip selection driven by live protocol state rather than blind toggle
-                val updatedActive = SonyEngineManager.state.value.eqState.preset
+                val updatedActive = SonyEngineManager.currentState().eqState.preset
                 val wantChecked = preset == updatedActive
                 if (isChecked != wantChecked) isChecked = wantChecked
             }

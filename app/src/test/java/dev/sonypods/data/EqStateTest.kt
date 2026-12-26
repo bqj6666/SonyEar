@@ -2,12 +2,15 @@ package dev.sonypods.data
 
 import dev.sonypods.ble.DiscoveredSonyDevice
 import dev.sonypods.headphones.EqBandStepScale
+import dev.sonypods.headphones.EqDeviceConfig
 import dev.sonypods.headphones.EqWriteContext
 import dev.sonypods.headphones.HeadphoneAdapterRegistry
 import dev.sonypods.headphones.SonyTandemHeadphoneAdapter
+import dev.sonypods.protocol.EqEbbInquiredType
 import dev.sonypods.protocol.EqPresetId
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class EqStateTest {
@@ -65,5 +68,68 @@ class EqStateTest {
         assertEquals(12, displayEqStepToRaw(6, EqBandStepScale.TEN_BAND))
         assertEquals(0, displayEqStepToRaw(-6, EqBandStepScale.TEN_BAND))
         assertEquals(6, displayEqStep(12, EqBandStepScale.TEN_BAND))
+    }
+
+    @Test
+    fun resolveRawEqBandsForEdit_handlesPopulatedEmptyTenBandAndNonCustomizable() {
+        val standardConfig = EqDeviceConfig(
+            availablePresets = listOf(EqPresetId.OFF, EqPresetId.CUSTOM),
+            writeInquiredType = EqEbbInquiredType.PRESET_EQ,
+            statusQueryTypes = emptyList(),
+            paramQueryTypes = emptyList(),
+            bandCount = 6,
+            hasClearBass = true,
+        )
+        val populated = EqState(
+            preset = EqPresetId.CUSTOM,
+            clearBass = 3,
+            rawBandSteps = listOf(13, 10, 11, 10, 9, 12),
+        )
+        assertEquals(
+            listOf(13, 10, 14, 10, 9, 12),
+            resolveRawEqBandsForEdit(populated, standardConfig, index = 1, level = 4),
+        )
+
+        val emptyStandard = EqState(preset = EqPresetId.OFF, clearBass = 2)
+        assertEquals(
+            listOf(12, 13, 10, 10, 10, 10),
+            resolveRawEqBandsForEdit(emptyStandard, standardConfig, index = 0, level = 3),
+        )
+
+        val tenBandConfig = standardConfig.copy(bandCount = 10, hasClearBass = false, isTenBand = true)
+        val emptyTenBand = EqState(preset = EqPresetId.OFF)
+        assertEquals(
+            listOf(6, 6, 9, 6, 6, 6, 6, 6, 6, 6),
+            resolveRawEqBandsForEdit(emptyTenBand, tenBandConfig, index = 2, level = 3),
+        )
+
+        val nonCustomConfig = standardConfig.copy(writeInquiredType = EqEbbInquiredType.PRESET_EQ_NONCUSTOMIZABLE)
+        assertNull(resolveRawEqBandsForEdit(populated, nonCustomConfig, index = 0, level = 1))
+        assertNull(resolveFlatRawEqBands(populated, nonCustomConfig))
+    }
+
+    @Test
+    fun resolveFlatRawEqBands_andBandEditPreset_behaveForStandardAndTenBand() {
+        val standardConfig = EqDeviceConfig(
+            availablePresets = listOf(EqPresetId.OFF, EqPresetId.CUSTOM),
+            writeInquiredType = EqEbbInquiredType.PRESET_EQ,
+            statusQueryTypes = emptyList(),
+            paramQueryTypes = emptyList(),
+            bandCount = 6,
+            hasClearBass = true,
+        )
+        val tenBandConfig = standardConfig.copy(bandCount = 10, hasClearBass = false, isTenBand = true)
+
+        assertEquals(List(6) { 10 }, resolveFlatRawEqBands(EqState(), standardConfig))
+        assertEquals(List(10) { 6 }, resolveFlatRawEqBands(EqState(), tenBandConfig))
+
+        assertEquals(EqPresetId.CUSTOM, EqState(preset = EqPresetId.CUSTOM).bandEditPreset())
+        assertEquals(EqPresetId.USER_SETTING1, EqState(preset = EqPresetId.USER_SETTING1).bandEditPreset())
+        assertEquals(EqPresetId.USER_SETTING2, EqState(preset = EqPresetId.USER_SETTING2).bandEditPreset())
+        assertEquals(EqPresetId.USER_SETTING3, EqState(preset = EqPresetId.USER_SETTING3).bandEditPreset())
+        assertEquals(EqPresetId.USER_SETTING4, EqState(preset = EqPresetId.USER_SETTING4).bandEditPreset())
+        assertEquals(EqPresetId.USER_SETTING5, EqState(preset = EqPresetId.USER_SETTING5).bandEditPreset())
+        assertEquals(EqPresetId.CUSTOM, EqState(preset = EqPresetId.OFF).bandEditPreset())
+        assertEquals(EqPresetId.CUSTOM, EqState(preset = EqPresetId.BASS).bandEditPreset())
     }
 }

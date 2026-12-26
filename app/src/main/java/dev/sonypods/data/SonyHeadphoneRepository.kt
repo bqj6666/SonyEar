@@ -17,8 +17,10 @@ import dev.sonypods.ble.SonyBleClientListener
 import dev.sonypods.ble.SonyBleConnectionInfo
 import dev.sonypods.ble.UnsupportedEndpointDiagnostics
 import dev.sonypods.config.ConfigManager
+import dev.sonypods.headphones.ClearBassWriteMode
 import dev.sonypods.headphones.ConnectedHeadphoneProfile
 import dev.sonypods.headphones.EqBandStepScale
+import dev.sonypods.headphones.EqDeviceConfig
 import dev.sonypods.headphones.EqUiCapability
 import dev.sonypods.headphones.EqWriteContext
 import dev.sonypods.headphones.eqUiCapability
@@ -2578,17 +2580,12 @@ class SonyHeadphoneRepository private constructor(
         val eq = _state.value.eqState
         val eqConfig = _state.value.connectedProfile?.capabilities?.eqConfig
         val scale = eqConfig?.let(EqBandStepScale::forConfig) ?: EqBandStepScale.STANDARD
-        val clearBassSlot = eqConfig?.let(::hasClearBassSlot) ?: true
-        // Ten-band arrays (SC `EqBandSteps10band`) have no Clear Bass slot, so
-        // frequency steps start at raw index 0.
-        val rawIndex = index + if (clearBassSlot) EQ_FIRST_FREQUENCY_RAW_INDEX else 0
-        if (index !in eq.bandSteps.indices || rawIndex !in eq.rawBandSteps.indices) {
-            appendLog("CUSTOM EQ band change ignored index=$index bands=${eq.bandSteps.size} raw=${eq.rawBandSteps.size}")
+        val rawSteps = resolveRawEqBandsForEdit(eq, eqConfig, index, level)
+        if (rawSteps == null) {
+            appendLog("CUSTOM EQ band change ignored index=$index bands=${eq.bandSteps.size} raw=${eq.rawBandSteps.size} writeType=${eqConfig?.writeInquiredType}")
             return
         }
         val targetPreset = eq.bandEditPreset()
-        val rawSteps = eq.rawBandSteps.toMutableList()
-        rawSteps[rawIndex] = displayEqStepToRaw(level, scale)
         updateEqBands(rawSteps, targetPreset)
         sendEqBandSteps(
             "SET CUSTOM EQ band ${index + 1}=${level.coerceIn(scale.displayRange.first, scale.displayRange.last)}",
@@ -2596,6 +2593,54 @@ class SonyHeadphoneRepository private constructor(
             targetPreset,
         )
         refreshEqState()
+    }
+
+    fun resetCustomEqToFlat() {
+        if (!_state.value.deviceInfo.protocolReady) {
+            onBluetoothUnavailable("Sony Tandem channel is not ready; cannot reset EQ.")
+            return
+        }
+        val eq = _state.value.eqState
+        val eqConfig = _state.value.connectedProfile?.capabilities?.eqConfig
+        val canWriteEq = canWrite(HeadphoneFeature.EQ)
+        val canWriteCb = canWrite(HeadphoneFeature.CLEAR_BASS)
+        var sentAny = false
+
+        if (canWriteEq) {
+            resolveFlatRawEqBands(eq, eqConfig)?.let { flatRaw ->
+                val targetPreset = eq.bandEditPreset()
+                updateEqBands(flatRaw, targetPreset)
+                sendEqBandSteps("RESET CUSTOM EQ flat", flatRaw, targetPreset)
+                sentAny = true
+            }
+        }
+
+        val clearBassSlot = eqConfig?.let(::hasClearBassSlot) ?: true
+        val needClearBassCommand = canWriteCb && (
+            eqConfig?.clearBassWriteMode == ClearBassWriteMode.EBB_PARAM ||
+                !sentAny ||
+                !clearBassSlot
+            )
+        if (needClearBassCommand) {
+            val profile = ensureConnectedProfile()
+            val context = currentEqWriteContext()
+            _state.update { current ->
+                current.copy(
+                    eqState = if (clearBassSlot) {
+                        current.eqState.withClearBassSynced(0)
+                    } else {
+                        current.eqState.copy(clearBass = 0)
+                    }
+                )
+            }
+            HeadphoneAdapterRegistry.buildSetClearBassCommands(profile, 0, context)
+                .forEach(::sendCommand)
+            sentAny = true
+        }
+
+        if (sentAny) {
+            refreshEqState()
+        }
     }
 
     fun setGesturePreset(keyCode: Int, presetCode: Int) {
@@ -5342,13 +5387,65 @@ private fun NoiseControlState.forMode(mode: NoiseControlMode): NoiseControlState
         ambientSoundEnabled = mode == NoiseControlMode.AMBIENT_SOUND,
     )
 
-private fun EqState.bandEditPreset(): EqPresetId =
+private val NON_CUSTOMIZABLE_EQ_WRITE_TYPES = setOf(
+    EqEbbInquiredType.PRESET_EQ_NONCUSTOMIZABLE,
+    EqEbbInquiredType.SOUND_EFFECT,
+)
+
+internal fun EqState.bandEditPreset(): EqPresetId =
     when (preset) {
         EqPresetId.CUSTOM,
         EqPresetId.USER_SETTING1,
-        EqPresetId.USER_SETTING2 -> preset
+        EqPresetId.USER_SETTING2,
+        EqPresetId.USER_SETTING3,
+        EqPresetId.USER_SETTING4,
+        EqPresetId.USER_SETTING5 -> preset
         else -> EqPresetId.CUSTOM
     }
+
+internal fun resolveRawEqBandsForEdit(
+    eq: EqState,
+    eqConfig: EqDeviceConfig?,
+    index: Int,
+    level: Int,
+): List<Int>? {
+    if (index < 0) return null
+    if (eqConfig != null && eqConfig.writeInquiredType in NON_CUSTOMIZABLE_EQ_WRITE_TYPES) {
+        return null
+    }
+    val scale = eqConfig?.let(EqBandStepScale::forConfig) ?: EqBandStepScale.STANDARD
+    val clearBassSlot = eqConfig?.let(::hasClearBassSlot) ?: true
+    // Ten-band arrays (SC `EqBandSteps10band`) have no Clear Bass slot, so
+    // frequency steps start at raw index 0.
+    val rawIndex = index + if (clearBassSlot) EQ_FIRST_FREQUENCY_RAW_INDEX else 0
+    val rawSteps = when {
+        rawIndex in eq.rawBandSteps.indices -> eq.rawBandSteps.toMutableList()
+        eqConfig != null && eqConfig.bandCount > rawIndex -> {
+            MutableList(eqConfig.bandCount) { scale.rawCenter }.also { steps ->
+                if (clearBassSlot && eq.clearBass != null && EQ_CLEAR_BASS_RAW_INDEX in steps.indices) {
+                    steps[EQ_CLEAR_BASS_RAW_INDEX] = displayEqStepToRaw(eq.clearBass, scale)
+                }
+            }
+        }
+        else -> return null
+    }
+    rawSteps[rawIndex] = displayEqStepToRaw(level, scale)
+    return rawSteps
+}
+
+internal fun resolveFlatRawEqBands(
+    eq: EqState,
+    eqConfig: EqDeviceConfig?,
+): List<Int>? {
+    if (eqConfig != null && eqConfig.writeInquiredType in NON_CUSTOMIZABLE_EQ_WRITE_TYPES) {
+        return null
+    }
+    val scale = eqConfig?.let(EqBandStepScale::forConfig) ?: EqBandStepScale.STANDARD
+    val count = eq.rawBandSteps.size.takeIf { it > 0 }
+        ?: eqConfig?.bandCount?.takeIf { it > 0 }
+        ?: return null
+    return List(count) { scale.rawCenter }
+}
 
 internal fun EqState.withClearBassSynced(level: Int): EqState {
     // Clear Bass exists only on the standard geometry (SC `EqBandStepsStandard`).
