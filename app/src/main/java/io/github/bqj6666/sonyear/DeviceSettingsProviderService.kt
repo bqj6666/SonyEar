@@ -7,12 +7,14 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.Binder
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.util.Log
 import com.android.settingslib.bluetooth.devicesettings.ActionSwitchPreference
 import com.android.settingslib.bluetooth.devicesettings.ActionSwitchPreferenceState
 import com.android.settingslib.bluetooth.devicesettings.DeviceInfo
 import com.android.settingslib.bluetooth.devicesettings.DeviceSetting
+import com.android.settingslib.bluetooth.devicesettings.DeviceSettingAction
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingId
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingIntentAction
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingPendingIntentAction
@@ -26,6 +28,7 @@ import com.android.settingslib.bluetooth.devicesettings.ToggleInfo
 import dev.sonypods.headphones.HeadphoneFeature
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 /**
@@ -58,12 +61,13 @@ class DeviceSettingsProviderService : Service() {
             val cb = callback ?: return
             val addr = device?.bluetoothAddress?.trim()?.uppercase().orEmpty()
             val entry = ListenerEntry(addr, cb, cb.asBinder())
-            listeners.removeAll { it.binder === entry.binder }
+            listeners.removeAll { it.binder == entry.binder }
             listeners.add(entry)
+            val ctx = appCtx ?: this@DeviceSettingsProviderService
             val token = Binder.clearCallingIdentity()
             try {
-                // Push immediately so DeviceSettingServiceConnection.waitUntilNonOptionalProviderReady() resolves.
-                pushToListener(this@DeviceSettingsProviderService, entry)
+                // Queue an immediate forced push so DeviceSettingServiceConnection.waitUntilNonOptionalProviderReady() resolves.
+                pushExecutor.execute { pushToListener(ctx, entry, force = true) }
             } finally {
                 Binder.restoreCallingIdentity(token)
             }
@@ -80,7 +84,7 @@ class DeviceSettingsProviderService : Service() {
                 allowSystemUi = true,
             )
             val target = callback?.asBinder() ?: return
-            listeners.removeAll { it.binder === target }
+            listeners.removeAll { it.binder == target }
         }
 
         override fun updateDeviceSettings(
@@ -143,10 +147,14 @@ class DeviceSettingsProviderService : Service() {
             val address: String,
             val listener: IDeviceSettingsListener,
             val binder: IBinder,
+            @Volatile var lastSignature: String? = null,
         )
 
         @Volatile private var appCtx: Context? = null
         private val listeners = CopyOnWriteArrayList<ListenerEntry>()
+        private val pushExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "SonyEar-DevSetPush").apply { isDaemon = true }
+        }
         @Volatile private var cachedDensity = 0f
         @Volatile private var cachedIcons: List<Bitmap>? = null
         private val cachedMonoIcons = ConcurrentHashMap<Int, Bitmap>()
@@ -155,30 +163,116 @@ class DeviceSettingsProviderService : Service() {
         fun notifyStateChanged() {
             val ctx = appCtx ?: return
             if (listeners.isEmpty()) return
-            for (entry in listeners) {
-                pushToListener(ctx, entry)
+            pushExecutor.execute {
+                for (entry in listeners) {
+                    pushToListener(ctx, entry, force = false)
+                }
             }
         }
 
-        private fun pushToListener(ctx: Context, entry: ListenerEntry) {
-            val settings = buildSettingsFor(ctx, entry.address)
-            runCatching {
-                entry.listener.onDeviceSettingsChanged(settings)
-            }.onFailure { err ->
-                Log.d(TAG, "listener push failed, pruning: $err")
-                listeners.remove(entry)
-            }
-        }
-
-        private fun buildSettingsFor(ctx: Context, targetAddress: String): List<DeviceSetting> {
+        private fun pushToListener(ctx: Context, entry: ListenerEntry, force: Boolean) {
+            if (!listeners.contains(entry)) return
             val s = SonyEngineManager.state.value
-            val dev = s.connectedDevice
-            val connAddr = dev?.address?.trim()?.uppercase()
-            val matches = connAddr != null && (targetAddress.isEmpty() || connAddr == targetAddress)
+            val connAddr = s.connectedDevice?.address?.trim()?.uppercase()
+            val matches = connAddr != null && (entry.address.isEmpty() || connAddr == entry.address)
             val ready = matches && s.capabilitiesKnown
             val ancSupported = matches && SonyEngineManager.supportsFeature(s, HeadphoneFeature.NOISE_CONTROL)
             val ancUiMode = if (matches) SonyAncModel.toUiMode(s.noiseControlState.controlMode) else -1
             val supportsAmbient = matches && (SonyEngineManager.supportsFeature(s, HeadphoneFeature.AMBIENT_LEVEL) || ancSupported)
+            val ambientVoice = s.noiseControlState.ambientVoiceMode
+            val windSupported = matches && ready && s.connectedProfile?.capabilities?.supportsWindNoiseReduction == true
+            val windOn = s.noiseControlState.windNoiseReduction
+            val dseeSupported = matches && ready && SonyEngineManager.supportsFeature(s, HeadphoneFeature.UPSCALING)
+            val dseeGen = s.soundQualityState.dseeGeneration?.name.orEmpty()
+            val dseeOn = s.upscalingEnabled == true
+            val cqSupported = matches && ready && SonyEngineManager.supportsFeature(s, HeadphoneFeature.CONNECTION_QUALITY)
+            val cqMode = s.connectionQualityMode?.name.orEmpty()
+            val cqEnabled = s.connectionQualityEnabled != false && !s.connectionQualitySwitching
+            val cqSwitching = s.connectionQualitySwitching
+            val isSonyTarget = entry.address.isEmpty() ||
+                matches ||
+                DeviceSettingsConfigService.isSonyAddressOrBondedName(ctx, entry.address, connAddr)
+            val langTag = Lang.resolveKind(ctx).name
+
+            val sig = DeviceSettingsCore.providerStateSignature(
+                connected = matches,
+                ready = ready,
+                ancSupported = ancSupported,
+                ancUiMode = ancUiMode,
+                supportsAmbient = supportsAmbient,
+                ambientVoice = ambientVoice,
+                windSupported = windSupported,
+                windOn = windOn,
+                dseeSupported = dseeSupported,
+                dseeGen = dseeGen,
+                dseeOn = dseeOn,
+                cqSupported = cqSupported,
+                cqMode = cqMode,
+                cqEnabled = cqEnabled,
+                cqSwitching = cqSwitching,
+                isSonyTarget = isSonyTarget,
+                langTag = langTag,
+            )
+            if (!force && sig == entry.lastSignature) return
+
+            val settings = runCatching {
+                buildSettingsFor(
+                    ctx = ctx,
+                    matches = matches,
+                    ready = ready,
+                    ancSupported = ancSupported,
+                    ancUiMode = ancUiMode,
+                    supportsAmbient = supportsAmbient,
+                    ambientVoice = ambientVoice,
+                    windSupported = windSupported,
+                    windOn = windOn,
+                    dseeSupported = dseeSupported,
+                    dseeGen = dseeGen,
+                    dseeOn = dseeOn,
+                    cqSupported = cqSupported,
+                    cqMode = cqMode,
+                    cqEnabled = cqEnabled,
+                    cqSwitching = cqSwitching,
+                    isSonyTarget = isSonyTarget,
+                )
+            }.getOrElse { err ->
+                Log.w(TAG, "buildSettingsFor failed (force=$force): $err")
+                if (force) emptyList() else return
+            }
+
+            try {
+                entry.listener.onDeviceSettingsChanged(settings)
+                entry.lastSignature = sig
+            } catch (err: DeadObjectException) {
+                Log.d(TAG, "listener binder dead, pruning: $err")
+                listeners.remove(entry)
+            } catch (err: Throwable) {
+                Log.w(TAG, "listener push failed (force=$force): $err")
+                if (force) {
+                    runCatching { entry.listener.onDeviceSettingsChanged(emptyList()) }
+                }
+            }
+        }
+
+        private fun buildSettingsFor(
+            ctx: Context,
+            matches: Boolean,
+            ready: Boolean,
+            ancSupported: Boolean,
+            ancUiMode: Int,
+            supportsAmbient: Boolean,
+            ambientVoice: Boolean,
+            windSupported: Boolean,
+            windOn: Boolean,
+            dseeSupported: Boolean,
+            dseeGen: String,
+            dseeOn: Boolean,
+            cqSupported: Boolean,
+            cqMode: String,
+            cqEnabled: Boolean,
+            cqSwitching: Boolean,
+            isSonyTarget: Boolean,
+        ): List<DeviceSetting> {
             val result = ArrayList<DeviceSetting>(6)
 
             val snapshot = DeviceSettingsCore.AncSnapshot(
@@ -215,42 +309,41 @@ class DeviceSettingsProviderService : Service() {
                     summary = Lang.t(ctx, "环境声模式下增强人声", "環境聲模式下增強人聲", "Emphasize voices in ambient sound"),
                     icon = resolveMonoIcon(ctx, R.drawable.ic_voice),
                     hasSwitch = true,
-                    checked = s.noiseControlState.ambientVoiceMode,
+                    checked = ambientVoice,
                     isAllowedChangingState = true,
                 )
                 result.add(DeviceSetting(DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE, voicePref))
             }
 
-            if (matches && ready && s.connectedProfile?.capabilities?.supportsWindNoiseReduction == true) {
+            if (windSupported) {
                 val windPref = ActionSwitchPreference(
                     title = Lang.t(ctx, "抗风噪", "抗風噪", "Wind noise reduction"),
                     summary = Lang.t(ctx, "降低户外风噪干扰", "降低戶外風噪干擾", "Reduce outdoor wind noise"),
                     icon = resolveMonoIcon(ctx, R.drawable.ic_air),
                     hasSwitch = true,
-                    checked = s.noiseControlState.windNoiseReduction,
+                    checked = windOn,
                     isAllowedChangingState = true,
                 )
                 result.add(DeviceSetting(DeviceSettingsCore.SETTING_ID_SONY_WIND, windPref))
             }
 
-            if (matches && ready && SonyEngineManager.supportsFeature(s, HeadphoneFeature.UPSCALING)) {
+            if (dseeSupported) {
                 val dseePref = ActionSwitchPreference(
-                    title = DeviceSettingsCore.dseeTitle(s.soundQualityState.dseeGeneration?.name),
+                    title = DeviceSettingsCore.dseeTitle(dseeGen),
                     summary = Lang.t(ctx, "高音质音频升频", "高音質音訊升頻", "Audio upscaling"),
                     icon = resolveMonoIcon(ctx, R.drawable.ic_dsee),
                     hasSwitch = true,
-                    checked = s.upscalingEnabled == true,
+                    checked = dseeOn,
                     isAllowedChangingState = true,
                 )
                 result.add(DeviceSetting(DeviceSettingsCore.SETTING_ID_SONY_DSEE, dseePref))
             }
 
-            if (matches && ready && SonyEngineManager.supportsFeature(s, HeadphoneFeature.CONNECTION_QUALITY)) {
-                val cqEnabled = s.connectionQualityEnabled != false && !s.connectionQualitySwitching
+            if (cqSupported) {
                 val cqSummary = when {
-                    s.connectionQualitySwitching -> Lang.t(ctx, "切换中…", "切換中…", "Switching…")
+                    cqSwitching -> Lang.t(ctx, "切换中…", "切換中…", "Switching…")
                     !cqEnabled -> Lang.t(ctx, "当前不可切换", "目前無法切換", "Unavailable")
-                    else -> ControlPanel.connectionQualityLabel(ctx, s.connectionQualityMode?.name ?: "")
+                    else -> ControlPanel.connectionQualityLabel(ctx, cqMode)
                 }
                 val cqAction = if (cqEnabled) {
                     val toggleIntent = Intent(ctx, NotifActionReceiver::class.java)
@@ -263,7 +356,7 @@ class DeviceSettingsProviderService : Service() {
                     )
                     DeviceSettingPendingIntentAction(pi)
                 } else {
-                    com.android.settingslib.bluetooth.devicesettings.DeviceSettingAction.EMPTY_ACTION
+                    DeviceSettingAction.EMPTY_ACTION
                 }
                 val cqPref = ActionSwitchPreference(
                     title = Lang.t(ctx, "连接质量", "連線品質", "Connection quality"),
@@ -277,7 +370,6 @@ class DeviceSettingsProviderService : Service() {
                 result.add(DeviceSetting(DeviceSettingsCore.SETTING_ID_SONY_CONN_QUALITY, cqPref))
             }
 
-            val isSonyTarget = targetAddress.isEmpty() || SonyDeviceMatcher.isSony(address = targetAddress) || matches
             if (isSonyTarget) {
                 val launch = Intent().setClassName(ctx.packageName, "${ctx.packageName}.MainActivity")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -309,7 +401,7 @@ class DeviceSettingsProviderService : Service() {
             ensureDensityCache(density)
             val existing = cachedIcons
             if (existing != null) return existing
-            val px = (24f * density).roundToInt().coerceAtLeast(48)
+            val px = (24f * density).roundToInt().coerceIn(48, 72)
             val rendered = SonyAncModel.SUPPORTED_MODES.toList().mapNotNull { mode ->
                 renderIconBitmap(ctx, SonyAncModel.modeIconRes(mode), px)
             }
@@ -323,7 +415,7 @@ class DeviceSettingsProviderService : Service() {
             val density = ctx.resources.displayMetrics.density
             ensureDensityCache(density)
             cachedMonoIcons[resId]?.let { return it }
-            val px = (24f * density).roundToInt().coerceAtLeast(48)
+            val px = (24f * density).roundToInt().coerceIn(48, 72)
             return renderIconBitmap(ctx, resId, px)?.also { cachedMonoIcons[resId] = it }
         }
 

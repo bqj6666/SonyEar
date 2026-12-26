@@ -1,6 +1,9 @@
 package io.github.bqj6666.sonyear
 
+import android.annotation.SuppressLint
 import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
 import android.content.Intent
 import android.os.Binder
 import android.os.IBinder
@@ -57,10 +60,7 @@ class DeviceSettingsConfigService : Service() {
         try {
             val addr = device?.bluetoothAddress?.trim()?.uppercase()
             val connectedAddr = SonyEngineManager.state.value.connectedDevice?.address?.trim()?.uppercase()
-            val isSony = !addr.isNullOrEmpty() && (
-                SonyDeviceMatcher.isSony(address = addr) ||
-                    (connectedAddr != null && connectedAddr == addr)
-                )
+            val isSony = !addr.isNullOrEmpty() && isSonyAddressOrBondedName(this, addr, connectedAddr)
             if (!isSony) {
                 runCatching { cb.onResult(DeviceSettingsConfigServiceStatus(success = false), null) }
                 return
@@ -78,5 +78,24 @@ class DeviceSettingsConfigService : Service() {
 
     companion object {
         private const val TAG = "SonyEar/DevSetCfg"
+
+        @Suppress("DEPRECATION")
+        @SuppressLint("MissingPermission")
+        internal fun isSonyAddressOrBondedName(
+            ctx: Context,
+            addr: String,
+            connectedAddr: String?,
+        ): Boolean {
+            if (SonyDeviceMatcher.isSony(address = addr)) return true
+            if (connectedAddr != null && connectedAddr == addr) return true
+            val btName = runCatching {
+                BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(addr)?.name
+            }.getOrNull()
+            if (!btName.isNullOrBlank() && SonyDeviceMatcher.isSony(address = addr, name = btName)) {
+                SonyDeviceMatcher.remember(ctx, addr, btName)
+                return true
+            }
+            return false
+        }
     }
 }

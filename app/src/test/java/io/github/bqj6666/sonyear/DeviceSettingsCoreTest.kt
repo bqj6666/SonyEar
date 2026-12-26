@@ -106,10 +106,7 @@ class DeviceSettingsCoreTest {
         val items = cfg.mainContentItems
         assertTrue(cfg.moreSettingsItems.isEmpty())
         assertNull(cfg.moreSettingsHelpItem)
-        val groups = cfg.settingGroups
-        assertNotNull(groups)
-        assertEquals(2, groups!!.size)
-        assertTrue(groups.all { it.preferenceCategoryTitle == null })
+        assertNull(cfg.settingGroups)
 
         val actionIdx = items.indexOfFirst { it.preferenceKey == "action_buttons" }
         val ancIdx = items.indexOfFirst { it.settingId == DeviceSettingId.DEVICE_SETTING_ID_ANC }
@@ -128,14 +125,33 @@ class DeviceSettingsCoreTest {
         assertEquals(dseeIdx + 1, cqIdx)
         assertEquals(cqIdx + 1, openIdx)
 
+        assertEquals(DeviceSettingsCore.SETTING_ID_SONY_PANEL, items[panelIdx].settingId)
         assertNull(items[actionIdx].groupIndex)
         assertNull(items[ancIdx].groupIndex)
         assertEquals(listOf(0, 0, 0, 0, 0, 0), listOf(panelIdx, voiceIdx, windIdx, dseeIdx, cqIdx, openIdx).map { items[it].groupIndex })
-        assertEquals(1, items.first { it.preferenceKey == "device_stylus" }.groupIndex)
-        assertEquals(1, items.first { it.preferenceKey == "bluetooth_profiles" }.groupIndex)
-        assertEquals(1, items.first { it.preferenceKey == "game_controller_settings" }.groupIndex)
-        assertNull(items.first { it.preferenceKey == "bluetooth_related_tools" }.groupIndex)
-        assertNull(items.first { it.preferenceKey == "device_details_footer" }.groupIndex)
+
+        for (ungroupedKey in listOf(
+            "bt_device_slice_category",
+            "device_companion_apps",
+            "hearing_device_group",
+            "bluetooth_related_tools",
+            "device_details_footer",
+        )) {
+            assertNull("Expected $ungroupedKey ungrouped", items.first { it.preferenceKey == ungroupedKey }.groupIndex)
+        }
+
+        val expectedGroup1Keys = setOf(
+            "device_stylus",
+            "audio_sharing_control",
+            "spatial_audio_group",
+            "bluetooth_profiles",
+            "bluetooth_audio_device_type_group",
+            "bt_extra_options",
+            "data_sync_group",
+            "keyboard_settings",
+            "game_controller_settings",
+        )
+        assertEquals(expectedGroup1Keys, items.filter { it.groupIndex == 1 }.mapNotNull { it.preferenceKey }.toSet())
 
         val providerIds = setOf(
             DeviceSettingId.DEVICE_SETTING_ID_ANC,
@@ -159,6 +175,141 @@ class DeviceSettingsCoreTest {
         assertTrue(builtins.all { it.preferenceKey != null && it.packageName == null && it.className == null && it.intentAction == null })
         assertTrue(builtins.any { it.preferenceKey == "bluetooth_profiles" })
         assertTrue(builtins.any { it.preferenceKey == "device_details_footer" })
+    }
+
+    @Test
+    fun shouldShowPanel_hidesEmptyPanelWhenNativeDelegated() {
+        assertFalse(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = false,
+                state = null,
+                showAncRow = true,
+                hideNativeDelegatedRows = false,
+            ),
+        )
+        assertFalse(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = true,
+                state = null,
+                showAncRow = false,
+                hideNativeDelegatedRows = true,
+            ),
+        )
+        assertTrue(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = true,
+                state = null,
+                showAncRow = true,
+                hideNativeDelegatedRows = false,
+            ),
+        )
+
+        val ancState = ControlPanel.State(
+            connected = true,
+            ready = true,
+            ancSupported = true,
+            ancMode = SonyAncModel.UI_MODE_ANC,
+            supportsAmbient = true,
+            windSupported = true,
+            dseeSupported = true,
+            connQualitySupported = true,
+        )
+        assertFalse(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = true,
+                state = ancState,
+                showAncRow = false,
+                hideNativeDelegatedRows = true,
+            ),
+        )
+        assertFalse(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = true,
+                state = ancState.copy(ancMode = SonyAncModel.UI_MODE_OFF),
+                showAncRow = false,
+                hideNativeDelegatedRows = true,
+            ),
+        )
+        assertTrue(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = true,
+                state = ancState.copy(ancMode = SonyAncModel.UI_MODE_AMBIENT),
+                showAncRow = false,
+                hideNativeDelegatedRows = true,
+            ),
+        )
+        assertTrue(
+            DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = true,
+                state = ancState,
+                showAncRow = false,
+                hideNativeDelegatedRows = false,
+            ),
+        )
+    }
+
+    @Test
+    fun providerStateSignature_changesOnlyOnRenderedFields() {
+        fun sig(
+            connected: Boolean = true,
+            ready: Boolean = true,
+            ancSupported: Boolean = true,
+            ancUiMode: Int = SonyAncModel.UI_MODE_ANC,
+            supportsAmbient: Boolean = true,
+            ambientVoice: Boolean = false,
+            windSupported: Boolean = true,
+            windOn: Boolean = false,
+            dseeSupported: Boolean = true,
+            dseeGen: String = "DSEE_HX_AI",
+            dseeOn: Boolean = true,
+            cqSupported: Boolean = true,
+            cqMode: String = "SOUND_QUALITY_PRIOR",
+            cqEnabled: Boolean = true,
+            cqSwitching: Boolean = false,
+            isSonyTarget: Boolean = true,
+            langTag: String = "ZH_CN",
+        ) = DeviceSettingsCore.providerStateSignature(
+            connected = connected,
+            ready = ready,
+            ancSupported = ancSupported,
+            ancUiMode = ancUiMode,
+            supportsAmbient = supportsAmbient,
+            ambientVoice = ambientVoice,
+            windSupported = windSupported,
+            windOn = windOn,
+            dseeSupported = dseeSupported,
+            dseeGen = dseeGen,
+            dseeOn = dseeOn,
+            cqSupported = cqSupported,
+            cqMode = cqMode,
+            cqEnabled = cqEnabled,
+            cqSwitching = cqSwitching,
+            isSonyTarget = isSonyTarget,
+            langTag = langTag,
+        )
+
+        val base = sig()
+        assertEquals(base, sig())
+        val mutated = listOf(
+            sig(connected = false),
+            sig(ready = false),
+            sig(ancSupported = false),
+            sig(ancUiMode = SonyAncModel.UI_MODE_AMBIENT),
+            sig(supportsAmbient = false),
+            sig(ambientVoice = true),
+            sig(windSupported = false),
+            sig(windOn = true),
+            sig(dseeSupported = false),
+            sig(dseeGen = "DSEE_ULTIMATE"),
+            sig(dseeOn = false),
+            sig(cqSupported = false),
+            sig(cqMode = "CONNECTION_QUALITY_PRIOR"),
+            sig(cqEnabled = false),
+            sig(cqSwitching = true),
+            sig(isSonyTarget = false),
+            sig(langTag = "EN"),
+        )
+        assertTrue(mutated.all { it != base })
     }
 
     @Test

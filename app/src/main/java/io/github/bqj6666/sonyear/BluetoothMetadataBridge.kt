@@ -140,8 +140,16 @@ internal object BluetoothMetadataBridge {
         return if (overall in 0..100 && overall != original) overall else null
     }
 
+    private val TWS_BREAKDOWN_SUFFIX =
+        Regex("""(?:\s*·\s*)?(?:(?:左|右|盒|L|R|C)\s+\d+%(?:\s*·\s*(?:左|右|盒|L|R|C)\s+\d+%)*)$""")
+
+    fun headerRefreshSignature(snapshot: DeviceMetaSnapshot): String =
+        "${snapshot.connected}|${snapshot.hasIcon}|${snapshot.iconVer}|" +
+            "${snapshot.battSingle}|${snapshot.battLeft}|${snapshot.battRight}|" +
+            "${snapshot.battCase}|${snapshot.battSystem}"
+
     /**
-     * Appends localized L/R/Case breakdown to Settings' header summary without duplicating text.
+     * Appends or replaces localized L/R/Case breakdown on Settings' header summary cleanly.
      */
     fun formatTwsHeaderSummary(
         existingSummary: String?,
@@ -160,12 +168,8 @@ internal object BluetoothMetadataBridge {
         if (parts.isEmpty()) return null
         val breakdown = parts.joinToString(" · ")
         val cur = existingSummary?.trim().orEmpty()
-        if (cur.contains(breakdown)) return null
-        val alreadyHasBreakdown =
-            (cur.contains("左 ") || cur.contains("L ")) &&
-                cur.contains("%") &&
-                (cur.contains("盒 ") || cur.contains("C "))
-        if (alreadyHasBreakdown) return null
-        return if (cur.isEmpty()) breakdown else "$cur · $breakdown"
+        val base = cur.replace(TWS_BREAKDOWN_SUFFIX, "").trim().trimEnd('·').trim()
+        val result = if (base.isEmpty()) breakdown else "$base · $breakdown"
+        return if (result == cur) null else result
     }
 }

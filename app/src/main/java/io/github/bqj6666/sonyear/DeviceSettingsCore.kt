@@ -1,6 +1,5 @@
 package io.github.bqj6666.sonyear
 
-import com.android.settingslib.bluetooth.devicesettings.DeviceSettingGroup
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingId
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingItem
 import com.android.settingslib.bluetooth.devicesettings.DeviceSettingsConfig
@@ -21,11 +20,16 @@ internal object DeviceSettingsCore {
     const val PREF_KEY_NATIVE_ANC = "DEVICE_SETTING_1001"
     const val PREF_KEY_NATIVE_ANC_WRAPPER = "DEVICE_SETTING_CHAINED_WRAPPER_1001"
 
+    const val SETTING_ID_SONY_PANEL = 10000
     const val SETTING_ID_SONY_WIND = 10001
     const val SETTING_ID_SONY_DSEE = 10002
     const val SETTING_ID_SONY_OPEN_APP = 10003
     const val SETTING_ID_SONY_CONN_QUALITY = 10004
     const val SETTING_ID_SONY_AMBIENT_VOICE = 10005
+
+    const val PREF_KEY_SONY_GROUP = "GENERATED_CATEGORY_$SETTING_ID_SONY_PANEL"
+    const val PREF_KEY_NATIVE_OPEN_APP = "DEVICE_SETTING_$SETTING_ID_SONY_OPEN_APP"
+    const val PREF_KEY_NATIVE_OPEN_APP_WRAPPER = "DEVICE_SETTING_CHAINED_WRAPPER_$SETTING_ID_SONY_OPEN_APP"
 
     fun dseeTitle(dseeGen: String?): String = when (dseeGen) {
         "DSEE_HX" -> "DSEE HX"
@@ -97,10 +101,8 @@ internal object DeviceSettingsCore {
             isOptional = false,
         )
 
-        val groups = listOf(
-            DeviceSettingGroup(preferenceCategoryTitle = null),
-            DeviceSettingGroup(preferenceCategoryTitle = null),
-        )
+        // Pass settingGroups = null so AOSP creates untitled UntitledPreferenceCategory groups
+        // directly from groupIndex without shipping custom DeviceSettingGroup Parcelables in extras.
         val mainItems = listOf(
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEADER, "bluetooth_details_banner"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_GENERAL_BLUETOOTH_DEVICE_HEADER, "general_bluetooth_device_header"),
@@ -110,19 +112,20 @@ internal object DeviceSettingsCore {
             builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_AID_SPACE_LAYOUT, "hearing_aid_space_layout"),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_ACTION_BUTTONS, "action_buttons"),
             providerItem(DeviceSettingId.DEVICE_SETTING_ID_ANC, groupIndex = null),
-            // Group 0: Sony Expressive card group separated from ANC SegmentedButtonPreference
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, DeviceDetailsPanel.KEY, groupIndex = 0),
+            // Group 0: Sony Expressive card group (GENERATED_CATEGORY_10000), zero PreferenceCategory children.
+            builtin(SETTING_ID_SONY_PANEL, DeviceDetailsPanel.KEY, groupIndex = 0),
             providerItem(SETTING_ID_SONY_AMBIENT_VOICE, groupIndex = 0),
             providerItem(SETTING_ID_SONY_WIND, groupIndex = 0),
             providerItem(SETTING_ID_SONY_DSEE, groupIndex = 0),
             providerItem(SETTING_ID_SONY_CONN_QUALITY, groupIndex = 0),
             providerItem(SETTING_ID_SONY_OPEN_APP, groupIndex = 0),
-            // Group 1: System Expressive settings cleanly separated below Sony card
+            // Ungrouped built-in PreferenceCategory containers (must never be nested in a generated category).
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_DEVICE_SLICE_CATEGORY, "bt_device_slice_category"),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_COMPANION_APPS, "device_companion_apps"),
+            builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_DEVICE_GROUP, "hearing_device_group"),
+            // Group 1: System Expressive settings (GENERATED_CATEGORY_7), ONLY ChainedPreferenceGroup and Preference.
             builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_STYLUS, "device_stylus", groupIndex = 1),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_UNKNOWN, "audio_sharing_control", groupIndex = 1),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_DEVICE_SLICE_CATEGORY, "bt_device_slice_category", groupIndex = 1),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_DEVICE_COMPANION_APPS, "device_companion_apps", groupIndex = 1),
-            builtin(DeviceSettingId.DEVICE_SETTING_ID_HEARING_DEVICE_GROUP, "hearing_device_group", groupIndex = 1),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_SPATIAL_AUDIO_GROUP, "spatial_audio_group", groupIndex = 1),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_PROFILES, "bluetooth_profiles", groupIndex = 1),
             builtin(DeviceSettingId.DEVICE_SETTING_ID_BLUETOOTH_AUDIO_DEVICE_TYPE_GROUP, "bluetooth_audio_device_type_group", groupIndex = 1),
@@ -137,8 +140,69 @@ internal object DeviceSettingsCore {
             mainContentItems = mainItems,
             moreSettingsItems = emptyList(),
             moreSettingsHelpItem = null,
-            settingGroups = groups,
+            settingGroups = null,
         )
+    }
+
+    /**
+     * Determines whether the injected extension panel should be visible.
+     * When state is unavailable under native delegation, keep it hidden to avoid flashing a blank card.
+     */
+    fun shouldShowPanel(
+        featDetailPanel: Boolean,
+        state: ControlPanel.State?,
+        showAncRow: Boolean,
+        hideNativeDelegatedRows: Boolean,
+    ): Boolean {
+        if (!featDetailPanel) return false
+        if (state == null) return !hideNativeDelegatedRows
+        return ControlPanel.hasVisibleContent(
+            st = state,
+            showAncRow = showAncRow,
+            hideNativeDelegatedRows = hideNativeDelegatedRows,
+        )
+    }
+
+    /**
+     * Signature of only the fields rendered by [DeviceSettingsProviderService].
+     * Unrelated battery/wearing ticks keep the same signature so Settings avoids IPC/UI thrashing.
+     */
+    fun providerStateSignature(
+        connected: Boolean,
+        ready: Boolean,
+        ancSupported: Boolean,
+        ancUiMode: Int,
+        supportsAmbient: Boolean,
+        ambientVoice: Boolean,
+        windSupported: Boolean,
+        windOn: Boolean,
+        dseeSupported: Boolean,
+        dseeGen: String,
+        dseeOn: Boolean,
+        cqSupported: Boolean,
+        cqMode: String,
+        cqEnabled: Boolean,
+        cqSwitching: Boolean,
+        isSonyTarget: Boolean,
+        langTag: String,
+    ): String = buildString(96) {
+        append(if (connected) '1' else '0')
+        append(if (ready) '1' else '0')
+        append(if (ancSupported) '1' else '0')
+        append('|').append(ancUiMode)
+        append('|').append(if (supportsAmbient) '1' else '0')
+        append(if (ambientVoice) '1' else '0')
+        append(if (windSupported) '1' else '0')
+        append(if (windOn) '1' else '0')
+        append(if (dseeSupported) '1' else '0')
+        append('|').append(dseeGen)
+        append('|').append(if (dseeOn) '1' else '0')
+        append(if (cqSupported) '1' else '0')
+        append('|').append(cqMode)
+        append('|').append(if (cqEnabled) '1' else '0')
+        append(if (cqSwitching) '1' else '0')
+        append(if (isSonyTarget) '1' else '0')
+        append('|').append(langTag)
     }
 
     /**

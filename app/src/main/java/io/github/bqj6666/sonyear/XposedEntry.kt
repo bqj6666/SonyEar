@@ -39,10 +39,15 @@ import java.util.WeakHashMap
 class XposedEntry : XposedModule() {
     private val fastPairHook = FastPairHookEntry()
     private val deviceInfoByPref = Collections.synchronizedMap(WeakHashMap<Any, Pair<String?, String?>>())
+    private val origChildVisByRow = Collections.synchronizedMap(WeakHashMap<ViewGroup, List<Pair<View, Int>>>())
     private val inMetaHook = ThreadLocal<Boolean>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var settingsCtx: Context? = null
     @Volatile private var lastDetailFrag: Any? = null
+    @Volatile private var detailWatchedFrag: WeakReference<Any>? = null
+    @Volatile private var pendingExtrasRunnable: Runnable? = null
+    @Volatile private var pendingFallbackRunnable: Runnable? = null
     @Volatile private var detailObserver: ContentObserver? = null
     @Volatile private var detailObserverCtx: Context? = null
     @Volatile private var detailBtReceiver: BroadcastReceiver? = null
@@ -63,10 +68,29 @@ class XposedEntry : XposedModule() {
     private val wallpaperSyncing = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile private var lastWallpaperSyncAtMs: Long = 0L
     @Volatile private var activeAdvHeaderCtrl: WeakReference<Any>? = null
+    @Volatile private var lastHeaderRefreshSig: String? = null
 
     private fun xlog(msg: String) {
         Log.d(TAG, msg)
         runCatching { log(Log.INFO, TAG, msg) }
+    }
+
+    private fun cancelPendingDetailRunnables() {
+        pendingExtrasRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingExtrasRunnable = null
+        pendingFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingFallbackRunnable = null
+    }
+
+    private fun isFragmentActive(frag: Any?): Boolean =
+        frag != null &&
+            HookHelper.callMethod(frag, "isAdded") == true &&
+            HookHelper.callMethod(frag, "getView") != null
+
+    private fun isSonyDevice(addr: String?, name: String?): Boolean {
+        val snap = cachedMetaSnapshot
+        return SonyDeviceMatcher.isSony(address = addr, name = name) ||
+            (snap != null && BluetoothMetadataBridge.matchesConnected(addr, snap))
     }
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
@@ -80,9 +104,11 @@ class XposedEntry : XposedModule() {
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         xlog("onHotReloading: cleaning up")
+        cancelPendingDetailRunnables()
         clearDetailWatch()
         clearMetaObserver()
         clearWallpaperObserver()
+        origChildVisByRow.clear()
         nativeDeviceSettingsTargeted = false
         loggedNativeMeta = false
         persistableBypassInstalled = false
@@ -90,6 +116,7 @@ class XposedEntry : XposedModule() {
         cachedMetaSnapshot = null
         cachedMetaAtMs = 0L
         activeAdvHeaderCtrl = null
+        lastHeaderRefreshSig = null
         runCatching { stopActiveSliceController() }
         runCatching { fastPairHook.unregisterAllReceivers() }
         runCatching { HearableControlHook.shutdownForHotReload() }
@@ -177,14 +204,17 @@ class XposedEntry : XposedModule() {
     private fun ensureMetaObserver(ctx: Context) {
         if (metaObserver != null) return
         val appCtx = ctx.applicationContext ?: ctx
-        val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val obs = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 cachedMetaAtMs = 0L
-                val ctrl = activeAdvHeaderCtrl?.get()
-                if (ctrl != null) {
-                    Handler(Looper.getMainLooper()).post {
-                        runCatching { HookHelper.callMethod(ctrl, "refresh") }
-                    }
+                val ctrl = activeAdvHeaderCtrl?.get() ?: return
+                if (!isFragmentActive(lastDetailFrag)) return
+                val snap = getCachedMetaSnapshot(appCtx) ?: return
+                val sig = BluetoothMetadataBridge.headerRefreshSignature(snap)
+                if (sig == lastHeaderRefreshSig) return
+                lastHeaderRefreshSig = sig
+                mainHandler.post {
+                    runCatching { HookHelper.callMethod(ctrl, "refresh") }
                 }
             }
         }
@@ -398,7 +428,6 @@ class XposedEntry : XposedModule() {
                 chain.proceed()
                 runCatching {
                     val ctrl = chain.thisObject ?: return@runCatching
-                    activeAdvHeaderCtrl = WeakReference(ctrl)
                     val ctx = (HookHelper.getObjectField(ctrl, "mContext") as? Context)
                         ?: settingsCtx
                         ?: currentApplicationContext()
@@ -408,9 +437,11 @@ class XposedEntry : XposedModule() {
                     val name = HookHelper.callMethod(cached, "getName") as? String
                     val snap = getCachedMetaSnapshot(ctx) ?: return@runCatching
                     if (!snap.hasTws) return@runCatching
-                    val isSony = SonyDeviceMatcher.isSony(address = addr, name = name) ||
-                        BluetoothMetadataBridge.matchesConnected(addr, snap)
+                    val isSony = isSonyDevice(addr, name)
                     if (!isSony || !BluetoothMetadataBridge.matchesConnected(addr, snap)) return@runCatching
+
+                    activeAdvHeaderCtrl = WeakReference(ctrl)
+                    lastHeaderRefreshSig = BluetoothMetadataBridge.headerRefreshSignature(snap)
 
                     val layoutPref = HookHelper.getObjectField(ctrl, "mLayoutPreference") ?: return@runCatching
                     val summaryId = ctx.resources.getIdentifier("entity_header_summary", "id", ctx.packageName)
@@ -459,10 +490,7 @@ class XposedEntry : XposedModule() {
                 val resolved = runCatching {
                     val ctx = settingsCtx ?: currentApplicationContext() ?: return@runCatching null
                     val dev = chain.args.getOrNull(0) as? BluetoothDevice ?: return@runCatching null
-                    val isSony = SonyDeviceMatcher.isSony(
-                        address = dev.address,
-                        name = runCatching { dev.name }.getOrNull(),
-                    )
+                    val isSony = isSonyDevice(dev.address, runCatching { dev.name }.getOrNull())
                     if (!isSony) return@runCatching null
                     val officialEnabled = featEnabled(ctx, "feat_official_panel")
                     val selfDraw = if (isSystemUi) false else featEnabled(ctx, "feat_detail_anc_selfdraw")
@@ -555,7 +583,7 @@ class XposedEntry : XposedModule() {
                     }
 
                     if (devDetailsCls?.isInstance(frag) == true || frag.javaClass.name == CLS_BT_DEVICE_DETAILS) {
-                        injectDetailsPreference(prefCls, ctx, frag, screen)
+                        injectDetailsPreference(cl, prefCls, ctx, frag, screen)
                     }
                 }.onFailure { xlog("DashboardFragment.onCreatePreferences hook err: $it") }
                 HookGuard.nullSafe(chain)
@@ -578,14 +606,32 @@ class XposedEntry : XposedModule() {
             }
 
             runCatching {
+                val stopM = runCatching { fragCls.getDeclaredMethod("onStop") }
+                    .getOrElse { fragCls.getMethod("onStop") }
+                hook(stopM).intercept { chain ->
+                    chain.proceed()
+                    runCatching {
+                        if (chain.thisObject === lastDetailFrag) {
+                            cancelPendingDetailRunnables()
+                            clearDetailWatch()
+                        }
+                    }
+                    HookGuard.nullSafe(chain)
+                }
+            }
+
+            runCatching {
                 val destroyM = runCatching { fragCls.getDeclaredMethod("onDestroy") }
                     .getOrElse { fragCls.getMethod("onDestroy") }
                 hook(destroyM).intercept { chain ->
                     chain.proceed()
                     runCatching {
                         if (chain.thisObject === lastDetailFrag || chain.thisObject === activeSliceFrag) {
+                            cancelPendingDetailRunnables()
                             stopActiveSliceController()
                             clearDetailWatch()
+                            activeAdvHeaderCtrl = null
+                            lastHeaderRefreshSig = null
                             nativeDeviceSettingsTargeted = false
                             loggedNativeMeta = false
                             lastDetailFrag = null
@@ -615,11 +661,11 @@ class XposedEntry : XposedModule() {
         xlog("entry injected into Connected Devices")
     }
 
-    private fun injectDetailsPreference(prefCls: Class<*>, ctx: Context, frag: Any, screen: Any) {
+    private fun injectDetailsPreference(cl: ClassLoader, prefCls: Class<*>, ctx: Context, frag: Any, screen: Any) {
         if (!featEnabled(ctx, "feat_detail_panel")) return
         val devName = detailDeviceName(frag)
         val devAddr = detailDeviceAddress(frag)
-        if (!SonyDeviceMatcher.isSony(address = devAddr, name = devName)) return
+        if (!isSonyDevice(devAddr, devName)) return
 
         settingsCtx = ctx.applicationContext ?: ctx
         lastDetailFrag = frag
@@ -629,21 +675,33 @@ class XposedEntry : XposedModule() {
         val pref = prefCls.getConstructor(Context::class.java).newInstance(ctx)
         HookHelper.callMethod(pref, "setKey", DeviceDetailsPanel.KEY)
         deviceInfoByPref[pref] = devAddr to devName
-        val zh = langZh(ctx)
-        HookHelper.callMethod(pref, "setTitle", if (zh) "Sony 耳机控制" else "Sony Headset Control")
-        HookHelper.callMethod(
-            pref,
-            "setSummary",
-            if (zh) "降噪 / 环境声 / 抗风噪 / DSEE / 连接质量" else "ANC / Ambient / Wind / DSEE / Quality",
-        )
-        DeviceDetailsPanel.showAncRow = featEnabled(ctx, "feat_detail_anc_selfdraw")
+        HookHelper.callMethod(pref, "setTitle", "")
+        HookHelper.callMethod(pref, "setSummary", "")
+        HookHelper.callMethod(pref, "setIconSpaceReserved", false)
+        HookHelper.callMethod(pref, "setSelectable", false)
+        val selfDraw = featEnabled(ctx, "feat_detail_anc_selfdraw")
+        val hideDelegated = !selfDraw && hasNativeDeviceSettings(cl)
+        DeviceDetailsPanel.showAncRow = selfDraw
+        DeviceDetailsPanel.hideNativeDelegatedRows = hideDelegated
+        if (hideDelegated) {
+            HookHelper.callMethod(pref, "setVisible", false)
+        }
         HookHelper.callMethod(screen, "addPreference", pref)
         xlog("Sony details preference injected for $devName ($devAddr)")
     }
 
+    private fun restoreOriginalChildVisibilities(itemView: ViewGroup) {
+        val saved = origChildVisByRow.remove(itemView) ?: return
+        for ((child, vis) in saved) {
+            if (child.parent === itemView) {
+                child.visibility = vis
+            }
+        }
+    }
+
     /**
-     * Bind our panel inside Preference.onBindViewHolder and strip stale panels when recycled
-     * onto official rows, avoiding duplicate/blank rows across AOSP 14-16 preference reordering.
+     * Bind our panel AFTER Preference.onBindViewHolder and restore original child visibilities
+     * BEFORE chain.proceed() when a ViewHolder is recycled onto native Settings rows.
      */
     private fun hookDevicePanelBind(cl: ClassLoader) {
         runCatching {
@@ -651,86 +709,73 @@ class XposedEntry : XposedModule() {
             val holderCls = Class.forName("androidx.preference.PreferenceViewHolder", true, cl)
             val bindM = prefCls.getDeclaredMethod("onBindViewHolder", holderCls)
             hook(bindM).intercept { chain ->
-                runCatching {
-                    val pref = chain.thisObject ?: return@runCatching
-                    val key = HookHelper.callMethod(pref, "getKey") as? String
-                    val holder = chain.args.getOrNull(0) ?: return@runCatching
-                    val itemView = HookHelper.getObjectField(holder, "itemView") as? ViewGroup ?: return@runCatching
+                val pref = chain.thisObject
+                val holder = chain.args.getOrNull(0)
+                val key = pref?.let { runCatching { HookHelper.callMethod(it, "getKey") as? String }.getOrNull() }
+                val itemView = holder?.let { runCatching { HookHelper.getObjectField(it, "itemView") as? ViewGroup }.getOrNull() }
 
-                    if (key != DeviceDetailsPanel.KEY) {
+                if (key != DeviceDetailsPanel.KEY && itemView != null) {
+                    runCatching {
                         itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY)?.let { stale ->
                             itemView.removeView(stale)
-                            for (ci in 0 until itemView.childCount) {
-                                itemView.getChildAt(ci).visibility = View.VISIBLE
-                            }
+                            restoreOriginalChildVisibilities(itemView)
                         }
-                        return@runCatching
-                    }
+                    }.onFailure { xlog("device panel stale cleanup error: $it") }
+                }
 
-                    if (itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY) == null) {
-                        val ctx = itemView.context
-                        DeviceDetailsPanel.showAncRow = featEnabled(ctx, "feat_detail_anc_selfdraw")
-                        lateinit var panel: View
-                        panel = DeviceDetailsPanel.buildView(ctx) { cmd ->
-                            sendDeviceCommand(ctx, cmd)
-                            fetchDcState(ctx)?.let { DeviceDetailsPanel.refresh(panel, it) }
+                val result = chain.proceed()
+
+                if (key == DeviceDetailsPanel.KEY && itemView != null) {
+                    runCatching {
+                        if (!origChildVisByRow.containsKey(itemView)) {
+                            val snapshot = ArrayList<Pair<View, Int>>(itemView.childCount)
+                            for (ci in 0 until itemView.childCount) {
+                                val child = itemView.getChildAt(ci)
+                                if (child.tag != DeviceDetailsPanel.KEY) {
+                                    snapshot.add(child to child.visibility)
+                                }
+                            }
+                            origChildVisByRow[itemView] = snapshot
                         }
                         for (ci in 0 until itemView.childCount) {
                             val child = itemView.getChildAt(ci)
                             if (child.tag != DeviceDetailsPanel.KEY) child.visibility = View.GONE
                         }
-                        itemView.addView(panel, ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ))
-                        fetchDcState(ctx)?.let { DeviceDetailsPanel.refresh(panel, it) }
-                        val rowsRoot = itemView.rootView
-                        panel.post { normalizePanelRows(rowsRoot) }
-                        panel.postDelayed({ normalizePanelRows(rowsRoot) }, 600L)
-                        panel.postDelayed({ normalizePanelRows(rowsRoot) }, 1500L)
-                        attachPanelObserver(cl, ctx, itemView, panel)
-                    } else {
-                        val panel = itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY)
-                        panel?.let { DeviceDetailsPanel.refreshFromLatest(it) }
-                    }
-                }.onFailure { xlog("device panel bind error: $it") }
-                chain.proceed()
+                        val existing = itemView.findViewWithTag<View>(DeviceDetailsPanel.KEY)
+                        if (existing == null) {
+                            val ctx = itemView.context
+                            lateinit var panel: View
+                            panel = DeviceDetailsPanel.buildView(ctx) { cmd ->
+                                sendDeviceCommand(ctx, cmd)
+                                fetchDcState(ctx)?.let { DeviceDetailsPanel.refresh(panel, it) }
+                            }
+                            itemView.addView(
+                                panel,
+                                ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                                ),
+                            )
+                            panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                                override fun onViewAttachedToWindow(v: View) {
+                                    DeviceDetailsPanel.refreshFromLatest(v)
+                                }
+                                override fun onViewDetachedFromWindow(v: View) {}
+                            })
+                            fetchDcState(ctx)?.let { DeviceDetailsPanel.refresh(panel, it) }
+                        } else {
+                            DeviceDetailsPanel.refreshFromLatest(existing)
+                        }
+                        itemView.isClickable = false
+                        itemView.isFocusable = false
+                        itemView.setOnClickListener(null)
+                    }.onFailure { xlog("device panel bind error: $it") }
+                }
+
+                result
             }
             xlog("hookDevicePanelBind installed")
         }.onFailure { xlog("hookDevicePanelBind failed: $it") }
-    }
-
-    private fun attachPanelObserver(cl: ClassLoader, ctx: Context, itemView: ViewGroup, panel: View) {
-        panel.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            private var observer: ContentObserver? = null
-            override fun onViewAttachedToWindow(v: View) {
-                DeviceDetailsPanel.refreshFromLatest(v)
-                val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
-                    override fun onChange(selfChange: Boolean) {
-                        runCatching {
-                            val st = fetchDcState(ctx)
-                            val frag = lastDetailFrag
-                            if (st != null) {
-                                val pageRoot = (HookHelper.callMethod(frag, "getView") as? View)?.rootView
-                                    ?: itemView.rootView
-                                DeviceDetailsPanel.refreshAll(pageRoot, st)
-                            }
-                            if (frag != null) applyControlSliceState(cl, ctx, frag)
-                        }
-                    }
-                }
-                observer = obs
-                runCatching {
-                    ctx.contentResolver.registerContentObserver(Uri.parse(PrefsProvider.DC_CMD_URI), false, obs)
-                }
-            }
-
-            override fun onViewDetachedFromWindow(v: View) {
-                val obs = observer ?: return
-                observer = null
-                runCatching { ctx.contentResolver.unregisterContentObserver(obs) }
-            }
-        })
     }
 
     private fun hookUpdatePreferenceOrder(cl: ClassLoader) {
@@ -755,10 +800,15 @@ class XposedEntry : XposedModule() {
                     runCatching {
                         val frag = chain.thisObject ?: return@runCatching
                         if (isSonyDetailsFragment(devDetailsCls, frag)) {
-                            Handler(Looper.getMainLooper()).post {
+                            pendingExtrasRunnable?.let { mainHandler.removeCallbacks(it) }
+                            val task = Runnable {
+                                pendingExtrasRunnable = null
+                                if (!isFragmentActive(frag)) return@Runnable
                                 runCatching { showOfficialExtras(cl, frag) }
                                     .onFailure { xlog("${m.name} extras err: $it") }
                             }
+                            pendingExtrasRunnable = task
+                            mainHandler.post(task)
                         }
                     }
                     HookGuard.nullSafe(chain)
@@ -768,38 +818,83 @@ class XposedEntry : XposedModule() {
         }.onFailure { xlog("hookUpdatePreferenceOrder failed: $it") }
     }
 
-    private fun isNativeAncMounted(screen: Any, cat: Any?): Boolean =
-        findPref(screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC) != null ||
-            findPref(screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER) != null
+    private fun findDirectChild(group: Any, key: String): Any? {
+        val n = (HookHelper.callMethod(group, "getPreferenceCount") as? Int) ?: return null
+        for (i in 0 until n) {
+            val child = HookHelper.callMethod(group, "getPreference", i) ?: continue
+            if ((HookHelper.callMethod(child, "getKey") as? String) == key) return child
+        }
+        return null
+    }
+
+    private fun findPrefOutsideInvisible(cl: ClassLoader, group: Any, invisibleCat: Any?, key: String): Any? {
+        val groupCls = runCatching { Class.forName("androidx.preference.PreferenceGroup", true, cl) }.getOrNull()
+        fun search(cur: Any): Any? {
+            val n = (HookHelper.callMethod(cur, "getPreferenceCount") as? Int) ?: return null
+            for (i in 0 until n) {
+                val child = HookHelper.callMethod(cur, "getPreference", i) ?: continue
+                if (child === invisibleCat) continue
+                val childKey = HookHelper.callMethod(child, "getKey") as? String
+                if (childKey == "invisible_category") continue
+                if (childKey == key) return child
+                if (groupCls?.isInstance(child) == true) {
+                    search(child)?.let { return it }
+                }
+            }
+            return null
+        }
+        return search(group)
+    }
+
+    private fun isLoadingLayout(screen: Any): Boolean {
+        val lp = findDirectChild(screen, KEY_LOADING) ?: return false
+        return HookHelper.callMethod(lp, "isVisible") == true
+    }
+
+    private fun isNativeAncMounted(cl: ClassLoader, screen: Any, cat: Any?): Boolean =
+        findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC) != null ||
+            findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER) != null
+
+    private fun isNativeLayoutMounted(cl: ClassLoader, screen: Any, cat: Any?): Boolean =
+        findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_SONY_GROUP) != null ||
+            findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER) != null ||
+            findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_ANC) != null ||
+            findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_OPEN_APP_WRAPPER) != null ||
+            findPrefOutsideInvisible(cl, screen, cat, DeviceSettingsCore.PREF_KEY_NATIVE_OPEN_APP) != null
+
+    private fun setVisibleIfChanged(pref: Any, visible: Boolean) {
+        if (HookHelper.callMethod(pref, "isVisible") != visible) {
+            HookHelper.callMethod(pref, "setVisible", visible)
+        }
+    }
 
     private fun refreshNativeFallback(cl: ClassLoader, ctx: Context, frag: Any) {
         runCatching {
-            if (lastDetailFrag !== frag) return
+            pendingFallbackRunnable = null
+            if (lastDetailFrag !== frag || !isFragmentActive(frag)) return
             val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
             if (selfDrawPanel || !hasNativeDeviceSettings(cl)) return
             val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
+            if (isLoadingLayout(screen)) return
             val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
-            val mounted = isNativeAncMounted(screen, cat)
+            val mountedNow = isNativeLayoutMounted(cl, screen, cat)
+            val ancMountedNow = isNativeAncMounted(cl, screen, cat)
+            if (mountedNow || ancMountedNow) return
+
             val st = fetchDcState(ctx)
-            val needFallback = !mounted && (st == null || (st.connected && st.ready && st.ancSupported))
-            val wantSelfDraw = if (mounted) false else needFallback || !nativeDeviceSettingsTargeted
-            val wantHideDelegated = mounted
-            if (DeviceDetailsPanel.showAncRow != wantSelfDraw ||
-                DeviceDetailsPanel.hideNativeDelegatedRows != wantHideDelegated
-            ) {
-                DeviceDetailsPanel.showAncRow = wantSelfDraw
-                DeviceDetailsPanel.hideNativeDelegatedRows = wantHideDelegated
-                xlog("native ANC check: mounted=$mounted targeted=$nativeDeviceSettingsTargeted -> selfDraw=$wantSelfDraw hideDelegated=$wantHideDelegated")
-            }
+            DeviceDetailsPanel.showAncRow = true
+            DeviceDetailsPanel.hideNativeDelegatedRows = false
+            xlog("native DeviceSettings not mounted after 1200ms -> fallback selfDraw=true (targeted=$nativeDeviceSettingsTargeted)")
             if (st != null) {
                 val hostView = HookHelper.callMethod(frag, "getView") as? View
                 if (hostView != null) DeviceDetailsPanel.refreshAll(hostView.rootView, st)
             }
-            applyControlSliceState(cl, ctx, frag)
+            applyControlSliceState(cl, ctx, frag, preFetchedState = st)
         }
     }
 
     private fun showOfficialExtras(cl: ClassLoader, frag: Any) {
+        if (!isFragmentActive(frag)) return
         val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
         lastDetailFrag = frag
         val ctx = HookHelper.callMethod(frag, "getContext") as? Context ?: return
@@ -810,16 +905,36 @@ class XposedEntry : XposedModule() {
         val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
         val nativeSupported = hasNativeDeviceSettings(cl)
 
+        watchDetailState(cl, ctx, frag)
+
+        // Do not touch the preference tree while AOSP is displaying generatePreferenceKeysForLoading().
+        if (isLoadingLayout(screen)) return
+
         if (selfDrawPanel) {
+            pendingFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingFallbackRunnable = null
             stopActiveSliceController()
             DeviceDetailsPanel.showAncRow = true
             DeviceDetailsPanel.hideNativeDelegatedRows = false
         } else if (nativeSupported) {
             stopActiveSliceController()
-            val mounted = isNativeAncMounted(screen, cat)
-            DeviceDetailsPanel.showAncRow = !mounted && !nativeDeviceSettingsTargeted
-            DeviceDetailsPanel.hideNativeDelegatedRows = mounted
+            val mounted = isNativeLayoutMounted(cl, screen, cat)
+            DeviceDetailsPanel.showAncRow = false
+            DeviceDetailsPanel.hideNativeDelegatedRows = true
+            if (mounted) {
+                pendingFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingFallbackRunnable = null
+            } else {
+                pendingFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+                val fallbackTask = Runnable {
+                    refreshNativeFallback(cl, ctx, frag)
+                }
+                pendingFallbackRunnable = fallbackTask
+                mainHandler.postDelayed(fallbackTask, 1200L)
+            }
         } else {
+            pendingFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+            pendingFallbackRunnable = null
             DeviceDetailsPanel.hideNativeDelegatedRows = false
             if (activeSliceFrag !== frag || !sourceSliceAttached) {
                 val dev = detailDevice(frag)
@@ -845,66 +960,118 @@ class XposedEntry : XposedModule() {
             DeviceDetailsPanel.showAncRow = !sourceSliceAttached
         }
 
-        applyControlSliceState(cl, ctx, frag)
-        watchDetailState(cl, ctx, frag)
+        val st = fetchDcState(ctx)
+        applyControlSliceState(cl, ctx, frag, preFetchedState = st)
 
-        if (cat != null && hasVisibleChild(cat)) {
+        // Never unhide invisible_category on Android 16/17 native DeviceSettings screens (it contains loading_pref).
+        if (!nativeSupported && !selfDrawPanel && sourceSliceAttached && cat != null && hasVisibleChild(cat)) {
             HookHelper.callMethod(cat, "setVisible", true)
             showGroupsWithVisibleChild(cl, cat)
         }
         val hostView = HookHelper.callMethod(frag, "getView") as? View
-        if (hostView != null) {
-            fetchDcState(ctx)?.let { DeviceDetailsPanel.refreshAll(hostView.rootView, it) }
+        if (hostView != null && st != null) {
+            DeviceDetailsPanel.refreshAll(hostView.rootView, st)
         }
-        hostView?.postDelayed({ normalizePanelRows(hostView) }, 1200L)
-        repairListOrder(hostView)
-        val ui = Handler(Looper.getMainLooper())
-        ui.postDelayed({
-            if (nativeSupported && !selfDrawPanel) refreshNativeFallback(cl, ctx, frag)
-            repairListOrder(hostView)
-        }, 400L)
-        ui.postDelayed({
-            if (nativeSupported && !selfDrawPanel) refreshNativeFallback(cl, ctx, frag)
-            repairListOrder(hostView)
-        }, 1200L)
     }
 
     private fun findPref(screen: Any, cat: Any?, key: String): Any? =
         HookHelper.callMethod(screen, "findPreference", key)
             ?: cat?.let { HookHelper.callMethod(it, "findPreference", key) }
 
-    private fun applyControlSliceState(cl: ClassLoader, ctx: Context, frag: Any) {
+    private fun isInvisibleParent(parent: Any?, invisibleCat: Any?): Boolean =
+        parent != null && (parent === invisibleCat || (HookHelper.callMethod(parent, "getKey") as? String) == "invisible_category")
+
+    private fun applyControlSliceState(
+        cl: ClassLoader,
+        ctx: Context,
+        frag: Any,
+        preFetchedState: ControlPanel.State? = null,
+    ) {
         runCatching {
+            if (!isFragmentActive(frag)) return
             val screen = HookHelper.callMethod(frag, "getPreferenceScreen") ?: return
+            if (isLoadingLayout(screen)) return
+            val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
             val selfDrawPanel = featEnabled(ctx, "feat_detail_anc_selfdraw")
             val nativeSupported = hasNativeDeviceSettings(cl)
-            val st = fetchDcState(ctx)
-            val connected = st?.connected == true
-            val ready = st?.ready == true
-            val cat = HookHelper.callMethod(frag, "getInvisiblePrefCategory")
+            val st = preFetchedState ?: fetchDcState(ctx)
+            val featPanel = featEnabled(ctx, "feat_detail_panel")
+            val panelPref = findPref(screen, cat, DeviceDetailsPanel.KEY)
 
-            val nativeAncMounted = isNativeAncMounted(screen, cat)
-            if (!selfDrawPanel && nativeSupported && nativeAncMounted) {
-                DeviceDetailsPanel.showAncRow = false
-                DeviceDetailsPanel.hideNativeDelegatedRows = true
-            } else if (selfDrawPanel || !nativeSupported) {
-                DeviceDetailsPanel.hideNativeDelegatedRows = false
+            if (!selfDrawPanel && nativeSupported) {
+                val nativeMounted = isNativeLayoutMounted(cl, screen, cat)
+                if (nativeMounted) {
+                    DeviceDetailsPanel.showAncRow = false
+                    DeviceDetailsPanel.hideNativeDelegatedRows = true
+                    pendingFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+                    pendingFallbackRunnable = null
+                }
+                val showPanel = DeviceSettingsCore.shouldShowPanel(
+                    featDetailPanel = featPanel,
+                    state = st,
+                    showAncRow = DeviceDetailsPanel.showAncRow,
+                    hideNativeDelegatedRows = DeviceDetailsPanel.hideNativeDelegatedRows,
+                )
+                if (nativeMounted) {
+                    if (panelPref != null) {
+                        setVisibleIfChanged(panelPref, showPanel)
+                        if (showPanel) {
+                            val parent = HookHelper.callMethod(panelPref, "getParent")
+                            if (parent != null && parent !== screen && !isInvisibleParent(parent, cat)) {
+                                setVisibleIfChanged(parent, true)
+                            }
+                        }
+                    }
+                } else if (DeviceDetailsPanel.showAncRow) {
+                    if (panelPref != null) {
+                        if (showPanel) {
+                            val parent = HookHelper.callMethod(panelPref, "getParent")
+                            if (isInvisibleParent(parent, cat)) {
+                                HookHelper.callMethod(parent, "removePreference", panelPref)
+                                HookHelper.callMethod(screen, "addPreference", panelPref)
+                            }
+                        }
+                        setVisibleIfChanged(panelPref, showPanel)
+                    }
+                    placeOurRows(screen, cat, nativeSupported = true)
+                }
+                return
             }
 
+            DeviceDetailsPanel.hideNativeDelegatedRows = false
+            val showPanel = DeviceSettingsCore.shouldShowPanel(
+                featDetailPanel = featPanel,
+                state = st,
+                showAncRow = DeviceDetailsPanel.showAncRow,
+                hideNativeDelegatedRows = false,
+            )
+
+            if (nativeSupported) {
+                if (panelPref != null) {
+                    if (showPanel) {
+                        val parent = HookHelper.callMethod(panelPref, "getParent")
+                        if (isInvisibleParent(parent, cat)) {
+                            HookHelper.callMethod(parent, "removePreference", panelPref)
+                            HookHelper.callMethod(screen, "addPreference", panelPref)
+                        } else if (parent != null && parent !== screen) {
+                            setVisibleIfChanged(parent, true)
+                        }
+                    }
+                    setVisibleIfChanged(panelPref, showPanel)
+                }
+                placeOurRows(screen, cat, nativeSupported = true)
+                return
+            }
+
+            val connected = st?.connected == true
+            val ready = st?.ready == true
             val slicePref = findPref(screen, cat, KEY_SLICE_CONTROL)
             val loadingPref = findPref(screen, cat, KEY_LOADING)
-            val panelPref = findPref(screen, cat, DeviceDetailsPanel.KEY)
-            val hasSlice = !selfDrawPanel && !nativeSupported && slicePref != null &&
+            val hasSlice = !selfDrawPanel && slicePref != null &&
                 (sourceSliceAttached || controlSliceUri(cl, ctx, detailDevice(frag)) != null)
 
             val showSlice = hasSlice && connected && ready
             val showLoading = hasSlice && (!connected || !ready)
-            val panelHasContent = st == null || ControlPanel.hasVisibleContent(
-                st = st,
-                showAncRow = DeviceDetailsPanel.showAncRow,
-                hideNativeDelegatedRows = DeviceDetailsPanel.hideNativeDelegatedRows,
-            )
-            val showPanel = featEnabled(ctx, "feat_detail_panel") && panelHasContent
 
             for ((pref, visible) in listOf(
                 slicePref to showSlice,
@@ -914,33 +1081,42 @@ class XposedEntry : XposedModule() {
                 if (pref == null) continue
                 if (visible) {
                     val parent = HookHelper.callMethod(pref, "getParent")
-                    if (parent === cat) {
+                    if (isInvisibleParent(parent, cat)) {
                         HookHelper.callMethod(parent, "removePreference", pref)
                         HookHelper.callMethod(screen, "addPreference", pref)
                     } else if (parent != null && parent !== screen) {
-                        HookHelper.callMethod(parent, "setVisible", true)
+                        setVisibleIfChanged(parent, true)
                     }
                 }
-                HookHelper.callMethod(pref, "setVisible", visible)
+                setVisibleIfChanged(pref, visible)
             }
 
             runCatching {
                 val sliceCat = HookHelper.callMethod(screen, "findPreference", "bt_device_slice_category")
                 if (sliceCat != null) {
-                    HookHelper.callMethod(sliceCat, "setVisible", hasSlice)
+                    setVisibleIfChanged(sliceCat, hasSlice)
                 }
             }
-            placeOurRows(screen, cat)
+            placeOurRows(screen, cat, nativeSupported = false)
         }.onFailure { xlog("applyControlSliceState failed: $it") }
     }
 
     private fun watchDetailState(cl: ClassLoader, ctx: Context, frag: Any) {
+        if (detailObserver != null && detailWatchedFrag?.get() === frag) return
         clearDetailWatch()
         val appCtx = ctx.applicationContext ?: ctx
-        val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        detailWatchedFrag = WeakReference(frag)
+        val obs = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
-                if (lastDetailFrag !== frag) return
-                runCatching { applyControlSliceState(cl, appCtx, frag) }
+                if (lastDetailFrag !== frag || !isFragmentActive(frag)) return
+                runCatching {
+                    val st = fetchDcState(appCtx)
+                    if (st != null) {
+                        val pageRoot = (HookHelper.callMethod(frag, "getView") as? View)?.rootView
+                        if (pageRoot != null) DeviceDetailsPanel.refreshAll(pageRoot, st)
+                    }
+                    applyControlSliceState(cl, appCtx, frag, preFetchedState = st)
+                }
             }
         }
         runCatching {
@@ -950,8 +1126,15 @@ class XposedEntry : XposedModule() {
         }
         val rcv = object : BroadcastReceiver() {
             override fun onReceive(c: Context?, intent: Intent?) {
-                if (lastDetailFrag !== frag) return
-                runCatching { applyControlSliceState(cl, appCtx, frag) }
+                if (lastDetailFrag !== frag || !isFragmentActive(frag)) return
+                runCatching {
+                    val st = fetchDcState(appCtx)
+                    if (st != null) {
+                        val pageRoot = (HookHelper.callMethod(frag, "getView") as? View)?.rootView
+                        if (pageRoot != null) DeviceDetailsPanel.refreshAll(pageRoot, st)
+                    }
+                    applyControlSliceState(cl, appCtx, frag, preFetchedState = st)
+                }
             }
         }
         val filter = IntentFilter().apply {
@@ -982,68 +1165,79 @@ class XposedEntry : XposedModule() {
         }
         detailObserver = null
         detailObserverCtx = null
+        detailWatchedFrag = null
     }
 
-    private fun placeOurRows(screen: Any, invisibleCat: Any? = null) {
+    private fun placeOurRows(screen: Any, invisibleCat: Any? = null, nativeSupported: Boolean = true) {
         runCatching {
-            val nativeAnchor = HookHelper.callMethod(screen, "findPreference", DeviceSettingsCore.PREF_KEY_NATIVE_ANC_WRAPPER)
-                ?: HookHelper.callMethod(screen, "findPreference", DeviceSettingsCore.PREF_KEY_NATIVE_ANC)
-            if (nativeAnchor != null) {
-                val base = (HookHelper.callMethod(nativeAnchor, "getOrder") as? Int) ?: return
-                val panelPref = HookHelper.callMethod(screen, "findPreference", DeviceDetailsPanel.KEY) ?: return
-                val parent = HookHelper.callMethod(panelPref, "getParent")
-                // Keep native DeviceSettingGroup (UntitledPreferenceCategory) placement intact.
-                if (parent != null && parent !== screen && parent !== invisibleCat &&
-                    (HookHelper.callMethod(parent, "getKey") as? String) != "invisible_category"
-                ) {
+            val panelPref = findPref(screen, invisibleCat, DeviceDetailsPanel.KEY)
+            if (panelPref != null) {
+                val panelParent = HookHelper.callMethod(panelPref, "getParent")
+                // Keep native DeviceSettingGroup (GENERATED_CATEGORY_10000) placement intact.
+                if (panelParent != null && panelParent !== screen && !isInvisibleParent(panelParent, invisibleCat)) {
                     return
                 }
-                val curOrder = HookHelper.callMethod(panelPref, "getOrder") as? Int
-                if (parent === screen && curOrder == base + 1) return
-                if (parent != null) {
-                    HookHelper.callMethod(parent, "removePreference", panelPref)
-                }
-                HookHelper.callMethod(panelPref, "setOrder", base + 1)
-                HookHelper.callMethod(screen, "addPreference", panelPref)
-                return
             }
-            val anchor = HookHelper.callMethod(screen, "findPreference", KEY_ANCHOR_ROWS) ?: return
+            val anchor = findDirectChild(screen, KEY_ANCHOR_ROWS) ?: return
             val base = (HookHelper.callMethod(anchor, "getOrder") as? Int) ?: return
-            var next = base + 1
-            for (key in listOf(KEY_SLICE_CONTROL, KEY_LOADING, DeviceDetailsPanel.KEY)) {
-                val pref = HookHelper.callMethod(screen, "findPreference", key) ?: continue
+            val targetOrder = base + 1
+            val keysToPlace = if (nativeSupported) {
+                listOf(DeviceDetailsPanel.KEY)
+            } else {
+                listOf(KEY_SLICE_CONTROL, KEY_LOADING, DeviceDetailsPanel.KEY)
+            }
+            val targetPrefs = keysToPlace.mapNotNull { findPref(screen, invisibleCat, it) }
+            if (targetPrefs.isEmpty()) return
+
+            val targetSet = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+            targetPrefs.forEach { targetSet.add(it) }
+            val desiredOrders = java.util.IdentityHashMap<Any, Int>()
+            targetPrefs.forEachIndexed { idx, p -> desiredOrders[p] = targetOrder + idx }
+            val orderEnd = targetOrder + targetPrefs.size
+
+            val count = (HookHelper.callMethod(screen, "getPreferenceCount") as? Int) ?: return
+            var hasOrderCollision = false
+            var allPlacedCorrectly = true
+            val bumpCandidates = ArrayList<Pair<Any, Int>>()
+            for (i in 0 until count) {
+                val child = HookHelper.callMethod(screen, "getPreference", i) ?: continue
+                if (child === anchor || isInvisibleParent(child, invisibleCat) || child in targetSet) continue
+                val childOrder = (HookHelper.callMethod(child, "getOrder") as? Int) ?: continue
+                if (childOrder in targetOrder until orderEnd) {
+                    hasOrderCollision = true
+                }
+                if (childOrder >= targetOrder) {
+                    bumpCandidates.add(child to childOrder)
+                }
+            }
+            for ((pref, desiredOrder) in desiredOrders) {
                 val parent = HookHelper.callMethod(pref, "getParent")
-                if (parent != null) {
-                    HookHelper.callMethod(parent, "removePreference", pref)
-                }
-                HookHelper.callMethod(pref, "setOrder", next++)
-                HookHelper.callMethod(screen, "addPreference", pref)
-            }
-        }
-    }
-
-    private fun normalizePanelRows(anchor: View?) {
-        runCatching {
-            val rv = findRecyclerById(anchor) ?: return
-            val adapter = HookHelper.callMethod(rv, "getAdapter") ?: return
-            for (i in 0 until rv.childCount) {
-                val row = rv.getChildAt(i) as? ViewGroup ?: continue
-                val pv = row.findViewWithTag<View>(DeviceDetailsPanel.KEY)
-                val pos = (HookHelper.callMethod(rv, "getChildAdapterPosition", row) as? Int) ?: -1
-                val item = if (pos >= 0) HookHelper.callMethod(adapter, "getItem", pos) else null
-                if ((HookHelper.callMethod(item, "getKey") as? String) == DeviceDetailsPanel.KEY) {
-                    row.visibility = View.VISIBLE
-                    pv?.visibility = View.VISIBLE
-                } else if (pv != null) {
-                    row.removeView(pv)
-                    for (ci in 0 until row.childCount) row.getChildAt(ci).visibility = View.VISIBLE
+                val curOrder = HookHelper.callMethod(pref, "getOrder") as? Int
+                if (parent !== screen || curOrder != desiredOrder) {
+                    allPlacedCorrectly = false
                 }
             }
-        }
-    }
+            if (allPlacedCorrectly && !hasOrderCollision) return
 
-    private fun repairListOrder(view: View?) {
-        runCatching { findRecyclerById(view)?.requestLayout() }
+            if (hasOrderCollision) {
+                for ((child, childOrder) in bumpCandidates) {
+                    HookHelper.callMethod(child, "setOrder", childOrder + targetPrefs.size)
+                }
+            }
+            for (pref in targetPrefs) {
+                val desiredOrder = desiredOrders[pref] ?: continue
+                val parent = HookHelper.callMethod(pref, "getParent")
+                if (parent !== screen) {
+                    if (parent != null) {
+                        HookHelper.callMethod(parent, "removePreference", pref)
+                    }
+                    HookHelper.callMethod(pref, "setOrder", desiredOrder)
+                    HookHelper.callMethod(screen, "addPreference", pref)
+                } else {
+                    HookHelper.callMethod(pref, "setOrder", desiredOrder)
+                }
+            }
+        }
     }
 
     private fun showGroupsWithVisibleChild(cl: ClassLoader, group: Any) {
@@ -1210,7 +1404,7 @@ class XposedEntry : XposedModule() {
     private fun isSonyDetailsFragment(devDetailsCls: Class<*>?, frag: Any): Boolean {
         val match = devDetailsCls?.isInstance(frag) == true || frag.javaClass.name == CLS_BT_DEVICE_DETAILS
         if (!match) return false
-        return SonyDeviceMatcher.isSony(address = detailDeviceAddress(frag), name = detailDeviceName(frag))
+        return isSonyDevice(detailDeviceAddress(frag), detailDeviceName(frag))
     }
 
     private fun cachedDeviceOf(target: Any?): Any? {

@@ -209,6 +209,32 @@ class BluetoothMetadataBridgeTest {
                 tw = false,
             ),
         )
+        assertEquals(
+            "已开启 · 左 88% · 右 85% · 盒 43%",
+            BluetoothMetadataBridge.formatTwsHeaderSummary(
+                "已开启 · 左 92% · 右 85% · 盒 43%",
+                twsSnapshot.copy(battLeft = 88),
+                zh = true,
+                tw = false,
+            ),
+        )
+        val noCase = twsSnapshot.copy(battCase = -1)
+        assertEquals(
+            "已开启 · 左 92% · 右 85%",
+            BluetoothMetadataBridge.formatTwsHeaderSummary("已开启", noCase, zh = true, tw = false),
+        )
+        assertNull(
+            BluetoothMetadataBridge.formatTwsHeaderSummary("已开启 · 左 92% · 右 85%", noCase, zh = true, tw = false),
+        )
+        assertEquals(
+            "已开启 · 左 88% · 右 85%",
+            BluetoothMetadataBridge.formatTwsHeaderSummary(
+                "已开启 · 左 92% · 右 85%",
+                noCase.copy(battLeft = 88),
+                zh = true,
+                tw = false,
+            ),
+        )
         assertNull(
             BluetoothMetadataBridge.formatTwsHeaderSummary(
                 "80%",
@@ -217,5 +243,20 @@ class BluetoothMetadataBridgeTest {
                 tw = false,
             ),
         )
+    }
+
+    @Test
+    fun headerRefreshSignature_tracksBatteryAndIconChanges() {
+        val base = BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot)
+        assertEquals(base, BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(ready = false)))
+        assertEquals(base, BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(selfDrawPanel = true)))
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(connected = false)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(hasIcon = false)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(iconVer = 4)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battSingle = 70)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battLeft = 90)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battRight = 80)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battCase = 40)) != base)
+        assertTrue(BluetoothMetadataBridge.headerRefreshSignature(twsSnapshot.copy(battSystem = 88)) != base)
     }
 }
