@@ -153,7 +153,7 @@ class MainActivity : BaseFragmentActivity() {
         SonyEngineManager.ensureStarted(this)
         installVisibilityTracking(application)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
-        if (savedInstanceState != null) curTab = savedInstanceState.getInt(KEY_TAB, 1)
+        curTab = savedInstanceState?.getInt(KEY_TAB, 1) ?: intent?.getIntExtra(KEY_TAB, 1) ?: 1
 
         val sp = getSharedPreferences("cfg", MODE_PRIVATE)
         appliedScale = ThemeUtil.clampUiScale(sp.getFloat("ui_scale", ThemeUtil.DEFAULT_UI_SCALE))
@@ -928,6 +928,12 @@ class MainActivity : BaseFragmentActivity() {
         }, 350)
         floatNavBlur?.pulseRefresh(550L)
     }
+
+    override fun buildRelaunchIntent(): Intent =
+        super.buildRelaunchIntent().apply {
+            removeExtra("open_drawer")
+            putExtra(KEY_TAB, curTab)
+        }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)

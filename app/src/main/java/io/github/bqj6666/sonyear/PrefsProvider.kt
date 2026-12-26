@@ -39,12 +39,14 @@ class PrefsProvider : ContentProvider() {
         if (key == "wallpaper_commit") {
             HookIpc.enforceCaller(ctx, allowSettings = true, allowSoundConnect = false, allowSystemUi = true)
             val wpId = uri.getQueryParameter("wpId")?.toIntOrNull() ?: 0
+            val isLive = uri.getQueryParameter("live") == "1"
             val token = Binder.clearCallingIdentity()
             val ok = try {
                 AppBackground.saveExternalWallpaperSnapshot(
                     ctx,
                     AppBackground.externalWallpaperStagingFile(ctx),
                     wpId,
+                    isLive,
                 )
             } finally {
                 Binder.restoreCallingIdentity(token)

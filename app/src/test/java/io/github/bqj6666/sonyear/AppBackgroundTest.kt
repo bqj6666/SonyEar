@@ -73,13 +73,40 @@ class AppBackgroundTest {
     }
 
     @Test
-    fun effectiveLiveWallpaperBlurDp_fallsBackToCardBlurWhenBgBlurZero() {
-        assertEquals(0f, AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = false, cardBlurRadiusDp = 22), 0.01f)
-        assertEquals(18f, AppBackground.effectiveLiveWallpaperBlurDp(18, cardBlurEnabled = false, cardBlurRadiusDp = 22), 0.01f)
-        assertEquals(18f, AppBackground.effectiveLiveWallpaperBlurDp(18, cardBlurEnabled = true, cardBlurRadiusDp = 30), 0.01f)
-        val fallback22 = AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = true, cardBlurRadiusDp = 22)
-        assertEquals(14.3f, fallback22, 0.05f)
-        assertEquals(6f, AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = true, cardBlurRadiusDp = 1), 0.01f)
-        assertEquals(23.4f, AppBackground.effectiveLiveWallpaperBlurDp(0, cardBlurEnabled = true, cardBlurRadiusDp = 99), 0.05f)
+    fun resolveDrawBitmapInBackground_drawsOnlyCustomOrCachedStaticWallpaper() {
+        assertFalse(AppBackground.resolveDrawBitmapInBackground(AppBackground.MODE_DEFAULT, hasStaticCache = false))
+        assertFalse(AppBackground.resolveDrawBitmapInBackground(AppBackground.MODE_DEFAULT, hasStaticCache = true))
+        assertTrue(AppBackground.resolveDrawBitmapInBackground(AppBackground.MODE_CUSTOM, hasStaticCache = false))
+        assertTrue(AppBackground.resolveDrawBitmapInBackground(AppBackground.MODE_CUSTOM, hasStaticCache = true))
+        assertFalse(AppBackground.resolveDrawBitmapInBackground(AppBackground.MODE_WALLPAPER, hasStaticCache = false))
+        assertTrue(AppBackground.resolveDrawBitmapInBackground(AppBackground.MODE_WALLPAPER, hasStaticCache = true))
+    }
+
+    @Test
+    fun shouldUseFreshWindowRelaunch_triggersOnlyOnLiveWallpaperWindowToggle() {
+        assertFalse(AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWp = null, wantLiveWp = false))
+        assertFalse(AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWp = null, wantLiveWp = true))
+        assertFalse(AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWp = false, wantLiveWp = false))
+        assertFalse(AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWp = true, wantLiveWp = true))
+        assertTrue(AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWp = false, wantLiveWp = true))
+        assertTrue(AppBackground.shouldUseFreshWindowRelaunch(appliedLiveWp = true, wantLiveWp = false))
+    }
+
+    @Test
+    fun isLiveSnapshotFresh_respectsTtlAndClockSkew() {
+        assertFalse(AppBackground.isLiveSnapshotFresh(savedAtMs = 0L, nowMs = 1_000L, ttlMs = 30_000L))
+        assertTrue(AppBackground.isLiveSnapshotFresh(savedAtMs = 1_000L, nowMs = 1_000L, ttlMs = 30_000L))
+        assertTrue(AppBackground.isLiveSnapshotFresh(savedAtMs = 1_000L, nowMs = 30_999L, ttlMs = 30_000L))
+        assertFalse(AppBackground.isLiveSnapshotFresh(savedAtMs = 1_000L, nowMs = 31_000L, ttlMs = 30_000L))
+        assertFalse(AppBackground.isLiveSnapshotFresh(savedAtMs = 5_000L, nowMs = 4_999L, ttlMs = 30_000L))
+    }
+
+    @Test
+    fun isSnapshotMeaningful_rejectsEmptyTransparentAndBlankBlackFrames() {
+        assertFalse(AppBackground.isSnapshotMeaningful(intArrayOf()))
+        assertFalse(AppBackground.isSnapshotMeaningful(intArrayOf(0x00000000, 0x05FFFFFF)))
+        assertFalse(AppBackground.isSnapshotMeaningful(intArrayOf(0xFF000000.toInt(), 0xFF000000.toInt())))
+        assertTrue(AppBackground.isSnapshotMeaningful(intArrayOf(0x00000000, 0xFF102030.toInt())))
+        assertTrue(AppBackground.isSnapshotMeaningful(intArrayOf(0x10112233)))
     }
 }

@@ -208,6 +208,29 @@ class ThemeSettingsActivity : BaseActivity() {
                 })
         changeBgRow.visibility = if (curBgMode == AppBackground.MODE_CUSTOM) View.VISIBLE else View.GONE
 
+        val needWpAccess = curBgMode == AppBackground.MODE_WALLPAPER &&
+                !AppBackground.isLiveWallpaperActive(this) &&
+                !AppBackground.hasCachedStaticWallpaper(this) &&
+                android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R &&
+                !android.os.Environment.isExternalStorageManager()
+        val grantWpRow = M3Ui.navRow(this, pal, 0,
+                Lang.t(this, "授权读取系统壁纸", "授權讀取系統桌布", "Grant wallpaper access"),
+                Lang.t(
+                        this,
+                        "未获取到壁纸快照，授权后可开启卡片高斯模糊",
+                        "未取得桌布快照，授權後可開啟卡片高斯模糊",
+                        "Required for frosted card blur without Root/SystemUI hook"
+                ),
+                Runnable {
+                    val pkgUri = android.net.Uri.parse("package:$packageName")
+                    val intent = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, pkgUri)
+                    val fallback = Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    runCatching { startActivity(intent) }.onFailure {
+                        runCatching { startActivity(fallback) }
+                    }
+                })
+        grantWpRow.visibility = if (needWpAccess) View.VISIBLE else View.GONE
+
         val curBgBlur = AppBackground.bgBlurRadiusDp(this)
         val (bgBlurWrap, bgBlurValTv, bgBlurSlider) = buildSliderRow(
                 Lang.t("背景模糊", "Background blur"),
@@ -292,7 +315,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 Lang.t("高斯模糊", "Gaussian blur"),
                 "",
                 blurSw)
-        body.addView(M3Ui.groupCard(this, pal, bgModeRow, changeBgRow, bgBlurWrap, bgAlphaWrap, blurRow, blurAlphaWrap, blurRadiusWrap),
+        body.addView(M3Ui.groupCard(this, pal, bgModeRow, changeBgRow, grantWpRow, bgBlurWrap, bgAlphaWrap, blurRow, blurAlphaWrap, blurRadiusWrap),
                 LinearLayout.LayoutParams(-1, -2))
 
         // ── 界面：导航方式 + 界面缩放 ─────────────────────────

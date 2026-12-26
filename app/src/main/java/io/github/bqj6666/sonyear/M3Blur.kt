@@ -951,7 +951,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
                         }
                         val bgSave = rec.save()
                         rec.translate(-bgX, -bgY)
-                        bgHost.draw(rec)
+                        bgHost.drawBackdropForBlur(rec)
                         rec.restoreToCount(bgSave)
                     }
                 } else if (fallbackSurfaceColor != 0) {
