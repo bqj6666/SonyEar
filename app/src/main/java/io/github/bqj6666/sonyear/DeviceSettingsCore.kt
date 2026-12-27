@@ -300,4 +300,215 @@ internal object DeviceSettingsCore {
         connectionQualityConfirmMessage(modeLabel, leAudioEnabled, Lang.Kind.ZH_TW),
         connectionQualityConfirmMessage(modeLabel, leAudioEnabled, Lang.Kind.EN),
     )
+
+    data class GuardDecision(
+        val accepted: Boolean,
+        val reason: String,
+    ) {
+        companion object {
+            fun accept(): GuardDecision = GuardDecision(true, "ok")
+            fun reject(reason: String): GuardDecision = GuardDecision(false, reason)
+        }
+    }
+
+    /**
+     * Suppresses post-push bounce-backs, no-op echoes, initial-bind callbacks,
+     * and rapid oscillation loops on `IDeviceSettingsProviderService.updateDeviceSettings`.
+     */
+    class UpdateGuard(
+        private val registerSettleMs: Long = 350L,
+        private val bounceWindowMs: Long = 500L,
+        private val oscillationWindowMs: Long = 2_000L,
+        private val oscillationThreshold: Int = 4,
+        private val oscillationCooldownMs: Long = 2_500L,
+    ) {
+        private data class SwitchPushState(
+            val prevChecked: Boolean?,
+            val lastChecked: Boolean,
+            val wasPresent: Boolean,
+            val justInserted: Boolean,
+            val lastPushMs: Long,
+        )
+
+        private var lastForceRegisterMs: Long = Long.MIN_VALUE
+        private var prevAncMode: Int? = null
+        private var lastAncMode: Int? = null
+        private var lastAncPushMs: Long = Long.MIN_VALUE
+        private val recentAncAcceptMs = ArrayDeque<Long>()
+        private var ancCooldownUntilMs: Long = Long.MIN_VALUE
+        private val switchStates = HashMap<Int, SwitchPushState>()
+
+        @Synchronized
+        fun reset() {
+            lastForceRegisterMs = Long.MIN_VALUE
+            prevAncMode = null
+            lastAncMode = null
+            lastAncPushMs = Long.MIN_VALUE
+            recentAncAcceptMs.clear()
+            ancCooldownUntilMs = Long.MIN_VALUE
+            switchStates.clear()
+        }
+
+        @Synchronized
+        fun recordForceRegister(nowMs: Long) {
+            lastForceRegisterMs = nowMs
+        }
+
+        @Synchronized
+        fun recordAncPush(effectiveUiMode: Int, nowMs: Long) {
+            if (effectiveUiMode !in 0..2) return
+            if (lastAncMode == null) {
+                lastAncMode = effectiveUiMode
+            } else if (lastAncMode != effectiveUiMode) {
+                prevAncMode = lastAncMode
+                lastAncMode = effectiveUiMode
+            }
+            lastAncPushMs = nowMs
+        }
+
+        @Synchronized
+        fun recordSwitchPush(settingId: Int, checked: Boolean, present: Boolean, nowMs: Long) {
+            val existing = switchStates[settingId]
+            if (!present) {
+                switchStates[settingId] = SwitchPushState(
+                    prevChecked = existing?.lastChecked,
+                    lastChecked = checked,
+                    wasPresent = false,
+                    justInserted = false,
+                    lastPushMs = nowMs,
+                )
+                return
+            }
+            val justInserted = when {
+                existing == null -> true
+                !existing.wasPresent -> true
+                existing.justInserted && (nowMs - existing.lastPushMs) in 0 until bounceWindowMs -> true
+                else -> false
+            }
+            val prev = when {
+                existing == null -> null
+                !existing.wasPresent -> existing.lastChecked
+                existing.lastChecked != checked -> existing.lastChecked
+                else -> existing.prevChecked
+            }
+            switchStates[settingId] = SwitchPushState(
+                prevChecked = prev,
+                lastChecked = checked,
+                wasPresent = true,
+                justInserted = justInserted,
+                lastPushMs = nowMs,
+            )
+        }
+
+        @Synchronized
+        fun evaluateAncUpdate(
+            requestedUiMode: Int,
+            liveAncUiMode: Int,
+            ready: Boolean,
+            ancSupported: Boolean,
+            nowMs: Long,
+        ): GuardDecision {
+            if (!ready || !ancSupported) return GuardDecision.reject("not_ready")
+            if (requestedUiMode !in 0..2) return GuardDecision.reject("invalid_mode")
+            if (requestedUiMode == liveAncUiMode) return GuardDecision.reject("already_in_mode")
+            if (ancCooldownUntilMs != Long.MIN_VALUE && nowMs < ancCooldownUntilMs) {
+                return GuardDecision.reject("oscillation_cooldown")
+            }
+            if (lastForceRegisterMs != Long.MIN_VALUE && (nowMs - lastForceRegisterMs) in 0 until registerSettleMs) {
+                return GuardDecision.reject("register_settle")
+            }
+            if (lastAncPushMs != Long.MIN_VALUE && (nowMs - lastAncPushMs) in 0 until bounceWindowMs) {
+                if (requestedUiMode == lastAncMode) return GuardDecision.reject("push_echo")
+                if (requestedUiMode == prevAncMode) return GuardDecision.reject("post_push_bounce")
+            }
+
+            pruneOld(recentAncAcceptMs, nowMs, oscillationWindowMs)
+            recentAncAcceptMs.addLast(nowMs)
+            if (recentAncAcceptMs.size >= oscillationThreshold) {
+                ancCooldownUntilMs = nowMs + oscillationCooldownMs
+                recentAncAcceptMs.clear()
+                return GuardDecision.reject("oscillation_tripped")
+            }
+            return GuardDecision.accept()
+        }
+
+        @Synchronized
+        fun evaluateSwitchUpdate(
+            settingId: Int,
+            requestedChecked: Boolean,
+            liveChecked: Boolean,
+            supported: Boolean,
+            nowMs: Long,
+        ): GuardDecision {
+            if (!supported) return GuardDecision.reject("unsupported")
+            if (requestedChecked == liveChecked) return GuardDecision.reject("no_op")
+            if (lastForceRegisterMs != Long.MIN_VALUE && (nowMs - lastForceRegisterMs) in 0 until registerSettleMs) {
+                return GuardDecision.reject("register_settle")
+            }
+            val pushed = switchStates[settingId]
+            if (pushed != null && (nowMs - pushed.lastPushMs) in 0 until bounceWindowMs) {
+                if (!pushed.wasPresent) return GuardDecision.reject("just_toggled_presence")
+                if (pushed.justInserted) return GuardDecision.reject("just_inserted")
+                if (requestedChecked == pushed.lastChecked) return GuardDecision.reject("push_echo")
+                if (requestedChecked == pushed.prevChecked) return GuardDecision.reject("post_push_bounce")
+            }
+            if (settingId == SETTING_ID_SONY_AMBIENT_VOICE &&
+                lastAncPushMs != Long.MIN_VALUE &&
+                (nowMs - lastAncPushMs) in 0 until bounceWindowMs &&
+                lastAncMode == SonyAncModel.UI_MODE_AMBIENT &&
+                prevAncMode != SonyAncModel.UI_MODE_AMBIENT
+            ) {
+                return GuardDecision.reject("ambient_voice_rebind")
+            }
+            return GuardDecision.accept()
+        }
+    }
+
+    /**
+     * Global IPC circuit-breaker for [AncBridge.setAncMode] to prevent rapid ping-pong loops
+     * across external channels (`device-settings`, `settings-panel`, `fp-popup`, `bridge`).
+     */
+    class AncIpcGuard(
+        private val windowMs: Long = 1_500L,
+        private val maxTransitions: Int = 4,
+        private val cooldownMs: Long = 2_000L,
+    ) {
+        private val recentAcceptMs = ArrayDeque<Long>()
+        private var lastMode: Int = -1
+        private var cooldownUntilMs: Long = Long.MIN_VALUE
+
+        @Synchronized
+        fun reset() {
+            recentAcceptMs.clear()
+            lastMode = -1
+            cooldownUntilMs = Long.MIN_VALUE
+        }
+
+        @Synchronized
+        fun evaluateExternalTransition(targetUiMode: Int, nowMs: Long): GuardDecision {
+            if (cooldownUntilMs != Long.MIN_VALUE && nowMs < cooldownUntilMs) {
+                return GuardDecision.reject("ipc_cooldown")
+            }
+            pruneOld(recentAcceptMs, nowMs, windowMs)
+            recentAcceptMs.addLast(nowMs)
+            if (recentAcceptMs.size >= maxTransitions && lastMode >= 0 && lastMode != targetUiMode) {
+                cooldownUntilMs = nowMs + cooldownMs
+                recentAcceptMs.clear()
+                return GuardDecision.reject("ipc_oscillation_tripped")
+            }
+            lastMode = targetUiMode
+            return GuardDecision.accept()
+        }
+    }
+
+    private fun pruneOld(queue: ArrayDeque<Long>, nowMs: Long, windowMs: Long) {
+        while (queue.isNotEmpty()) {
+            val age = nowMs - queue.first()
+            if (age < 0 || age >= windowMs) {
+                queue.removeFirst()
+            } else {
+                break
+            }
+        }
+    }
 }

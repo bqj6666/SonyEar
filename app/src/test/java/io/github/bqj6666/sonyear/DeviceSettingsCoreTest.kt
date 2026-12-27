@@ -486,4 +486,181 @@ class DeviceSettingsCoreTest {
         assertTrue(enWithLc3.contains("reboot"))
         assertTrue(enWithLc3.contains("LC3"))
     }
+
+    @Test
+    fun updateGuard_blocksPostPushBounceAndConnectFlipBetweenOffAndAmbient() {
+        val guard = DeviceSettingsCore.UpdateGuard(
+            registerSettleMs = 350L,
+            bounceWindowMs = 500L,
+            oscillationWindowMs = 2_000L,
+            oscillationThreshold = 4,
+            oscillationCooldownMs = 2_500L,
+        )
+
+        // 1. Connecting (!ready) pushes Off (0), then ready pushes Ambient (2).
+        guard.recordAncPush(SonyAncModel.UI_MODE_OFF, nowMs = 1_000L)
+        guard.recordAncPush(SonyAncModel.UI_MODE_AMBIENT, nowMs = 1_200L)
+
+        // Settings immediately bounces back Off (0) 2ms later -> must be rejected.
+        val bounceOff = guard.evaluateAncUpdate(
+            requestedUiMode = SonyAncModel.UI_MODE_OFF,
+            liveAncUiMode = SonyAncModel.UI_MODE_AMBIENT,
+            ready = true,
+            ancSupported = true,
+            nowMs = 1_202L,
+        )
+        assertFalse(bounceOff.accepted)
+        assertEquals("post_push_bounce", bounceOff.reason)
+
+        // After bounce window settles, legitimate user tap to ANC (1) is accepted.
+        val userTapAnc = guard.evaluateAncUpdate(
+            requestedUiMode = SonyAncModel.UI_MODE_ANC,
+            liveAncUiMode = SonyAncModel.UI_MODE_AMBIENT,
+            ready = true,
+            ancSupported = true,
+            nowMs = 2_000L,
+        )
+        assertTrue(userTapAnc.accepted)
+
+        // Provider pushes ANC (1) to both Settings and SystemUI -> must preserve prev = AMBIENT (2).
+        guard.recordAncPush(SonyAncModel.UI_MODE_ANC, nowMs = 2_001L)
+        guard.recordAncPush(SonyAncModel.UI_MODE_ANC, nowMs = 2_002L)
+
+        // Both listeners bouncing back AMBIENT (2) must be rejected.
+        val bounceAmbient1 = guard.evaluateAncUpdate(
+            requestedUiMode = SonyAncModel.UI_MODE_AMBIENT,
+            liveAncUiMode = SonyAncModel.UI_MODE_ANC,
+            ready = true,
+            ancSupported = true,
+            nowMs = 2_004L,
+        )
+        assertFalse(bounceAmbient1.accepted)
+        assertEquals("post_push_bounce", bounceAmbient1.reason)
+
+        // Same-mode echo is always rejected.
+        val sameMode = guard.evaluateAncUpdate(
+            requestedUiMode = SonyAncModel.UI_MODE_ANC,
+            liveAncUiMode = SonyAncModel.UI_MODE_ANC,
+            ready = true,
+            ancSupported = true,
+            nowMs = 5_000L,
+        )
+        assertFalse(sameMode.accepted)
+        assertEquals("already_in_mode", sameMode.reason)
+    }
+
+    @Test
+    fun updateGuard_blocksInitialRegisterSettleAndTripsOscillationCooldown() {
+        val guard = DeviceSettingsCore.UpdateGuard(
+            registerSettleMs = 350L,
+            bounceWindowMs = 500L,
+            oscillationWindowMs = 2_000L,
+            oscillationThreshold = 4,
+            oscillationCooldownMs = 2_500L,
+        )
+
+        guard.recordForceRegister(nowMs = 1_000L)
+        val duringSettle = guard.evaluateAncUpdate(
+            requestedUiMode = SonyAncModel.UI_MODE_OFF,
+            liveAncUiMode = SonyAncModel.UI_MODE_AMBIENT,
+            ready = true,
+            ancSupported = true,
+            nowMs = 1_100L,
+        )
+        assertFalse(duringSettle.accepted)
+        assertEquals("register_settle", duringSettle.reason)
+
+        // Even without post-push timing, 4 rapid flips inside 2s trip cooldown.
+        assertTrue(guard.evaluateAncUpdate(1, 2, true, true, 2_000L).accepted)
+        assertTrue(guard.evaluateAncUpdate(2, 1, true, true, 2_600L).accepted)
+        assertTrue(guard.evaluateAncUpdate(1, 2, true, true, 3_200L).accepted)
+        val fourth = guard.evaluateAncUpdate(2, 1, true, true, 3_800L)
+        assertFalse(fourth.accepted)
+        assertEquals("oscillation_tripped", fourth.reason)
+
+        val duringCooldown = guard.evaluateAncUpdate(0, 1, true, true, 4_500L)
+        assertFalse(duringCooldown.accepted)
+        assertEquals("oscillation_cooldown", duringCooldown.reason)
+
+        val afterCooldown = guard.evaluateAncUpdate(0, 1, true, true, 6_400L)
+        assertTrue(afterCooldown.accepted)
+    }
+
+    @Test
+    fun updateGuard_blocksSwitchNoOpAndAmbientVoiceInsertionRebind() {
+        val guard = DeviceSettingsCore.UpdateGuard()
+
+        // No-op echo on Ambient Voice / Wind switch must be dropped so SonyHeadphoneRepository doesn't force mode.
+        val noOp = guard.evaluateSwitchUpdate(
+            settingId = DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE,
+            requestedChecked = true,
+            liveChecked = true,
+            supported = true,
+            nowMs = 1_000L,
+        )
+        assertFalse(noOp.accepted)
+        assertEquals("no_op", noOp.reason)
+
+        // Entering AMBIENT_SOUND inserts 10005; rebind toggling voice right away is dropped.
+        guard.recordAncPush(SonyAncModel.UI_MODE_ANC, nowMs = 2_000L)
+        guard.recordSwitchPush(DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE, checked = true, present = false, nowMs = 2_000L)
+
+        guard.recordAncPush(SonyAncModel.UI_MODE_AMBIENT, nowMs = 2_600L)
+        guard.recordSwitchPush(DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE, checked = true, present = true, nowMs = 2_600L)
+
+        val insertionBounce = guard.evaluateSwitchUpdate(
+            settingId = DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE,
+            requestedChecked = false,
+            liveChecked = true,
+            supported = true,
+            nowMs = 2_610L,
+        )
+        assertFalse(insertionBounce.accepted)
+        assertEquals("just_inserted", insertionBounce.reason)
+
+        // After bounce window expires, user toggling voice switch is accepted.
+        val laterToggle = guard.evaluateSwitchUpdate(
+            settingId = DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE,
+            requestedChecked = false,
+            liveChecked = true,
+            supported = true,
+            nowMs = 3_200L,
+        )
+        assertTrue(laterToggle.accepted)
+
+        // Subsequent push changing checked=true->false blocks immediate bounce back to true.
+        guard.recordSwitchPush(DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE, checked = false, present = true, nowMs = 3_205L)
+        val switchBounce = guard.evaluateSwitchUpdate(
+            settingId = DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE,
+            requestedChecked = true,
+            liveChecked = false,
+            supported = true,
+            nowMs = 3_210L,
+        )
+        assertFalse(switchBounce.accepted)
+        assertEquals("post_push_bounce", switchBounce.reason)
+    }
+
+    @Test
+    fun ancIpcGuard_tripsOnRapidExternalPingPongAndResetsCleanly() {
+        val guard = DeviceSettingsCore.AncIpcGuard(
+            windowMs = 1_500L,
+            maxTransitions = 4,
+            cooldownMs = 2_000L,
+        )
+        assertTrue(guard.evaluateExternalTransition(SonyAncModel.UI_MODE_ANC, 1_000L).accepted)
+        assertTrue(guard.evaluateExternalTransition(SonyAncModel.UI_MODE_AMBIENT, 1_100L).accepted)
+        assertTrue(guard.evaluateExternalTransition(SonyAncModel.UI_MODE_ANC, 1_200L).accepted)
+        val tripped = guard.evaluateExternalTransition(SonyAncModel.UI_MODE_AMBIENT, 1_300L)
+        assertFalse(tripped.accepted)
+        assertEquals("ipc_oscillation_tripped", tripped.reason)
+
+        val blocked = guard.evaluateExternalTransition(SonyAncModel.UI_MODE_OFF, 2_000L)
+        assertFalse(blocked.accepted)
+        assertEquals("ipc_cooldown", blocked.reason)
+
+        // Direct user UI action resets cooldown immediately.
+        guard.reset()
+        assertTrue(guard.evaluateExternalTransition(SonyAncModel.UI_MODE_OFF, 2_050L).accepted)
+    }
 }

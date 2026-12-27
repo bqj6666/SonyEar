@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.os.Binder
 import android.os.DeadObjectException
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import com.android.settingslib.bluetooth.devicesettings.ActionSwitchPreference
 import com.android.settingslib.bluetooth.devicesettings.ActionSwitchPreferenceState
@@ -112,22 +113,85 @@ class DeviceSettingsProviderService : Service() {
                 val reqName = if (!reqAddr.isNullOrEmpty() && reqAddr != connAddr) remoteNameFor(reqAddr) else null
                 val connName = s.connectedDevice?.name ?: s.deviceInfo.modelName
                 if (!DeviceSettingsCore.matchesDeviceAddress(reqAddr, connAddr, reqName, connName)) return
+                val nowMs = SystemClock.elapsedRealtime()
                 when (settingId) {
                     DeviceSettingId.DEVICE_SETTING_ID_ANC -> {
                         val toggle = params.preferenceState as? MultiTogglePreferenceState ?: return
                         val uiMode = DeviceSettingsCore.mapSelectedIndexToUiMode(toggle.state) ?: return
+                        val ancSupported = SonyEngineManager.supportsFeature(s, HeadphoneFeature.NOISE_CONTROL)
+                        val liveUiMode = SonyAncModel.toUiMode(s.noiseControlState.controlMode)
+                        val decision = updateGuard.evaluateAncUpdate(
+                            requestedUiMode = uiMode,
+                            liveAncUiMode = liveUiMode,
+                            ready = s.capabilitiesKnown,
+                            ancSupported = ancSupported,
+                            nowMs = nowMs,
+                        )
+                        if (!decision.accepted) {
+                            logRejectedUpdate(settingId, "idx=${toggle.state}/ui=$uiMode", "ui=$liveUiMode", decision.reason, nowMs)
+                            return
+                        }
+                        AppLog.i("DevSetProv", "accept id=$settingId idx=${toggle.state} ui=$uiMode live=$liveUiMode")
                         AncBridge.setAncMode(uiMode, "device-settings")
                     }
                     DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE -> {
                         val sw = params.preferenceState as? ActionSwitchPreferenceState ?: return
+                        val liveAnc = SonyAncModel.toUiMode(s.noiseControlState.controlMode)
+                        val ancSupported = SonyEngineManager.supportsFeature(s, HeadphoneFeature.NOISE_CONTROL)
+                        val supportsAmbient = s.capabilitiesKnown &&
+                            (SonyEngineManager.supportsFeature(s, HeadphoneFeature.AMBIENT_LEVEL) || ancSupported) &&
+                            liveAnc == SonyAncModel.UI_MODE_AMBIENT
+                        val liveVoice = s.noiseControlState.ambientVoiceMode
+                        val decision = updateGuard.evaluateSwitchUpdate(
+                            settingId = settingId,
+                            requestedChecked = sw.checked,
+                            liveChecked = liveVoice,
+                            supported = supportsAmbient,
+                            nowMs = nowMs,
+                        )
+                        if (!decision.accepted) {
+                            logRejectedUpdate(settingId, sw.checked.toString(), "$liveVoice/anc=$liveAnc", decision.reason, nowMs)
+                            return
+                        }
+                        AppLog.i("DevSetProv", "accept id=$settingId checked=${sw.checked} live=$liveVoice")
                         SonyControlBridge.setAmbientVoiceMode(sw.checked)
                     }
                     DeviceSettingsCore.SETTING_ID_SONY_WIND -> {
                         val sw = params.preferenceState as? ActionSwitchPreferenceState ?: return
+                        val windSupported = s.capabilitiesKnown &&
+                            s.connectedProfile?.capabilities?.supportsWindNoiseReduction == true
+                        val liveWind = s.noiseControlState.windNoiseReduction
+                        val decision = updateGuard.evaluateSwitchUpdate(
+                            settingId = settingId,
+                            requestedChecked = sw.checked,
+                            liveChecked = liveWind,
+                            supported = windSupported,
+                            nowMs = nowMs,
+                        )
+                        if (!decision.accepted) {
+                            logRejectedUpdate(settingId, sw.checked.toString(), liveWind.toString(), decision.reason, nowMs)
+                            return
+                        }
+                        AppLog.i("DevSetProv", "accept id=$settingId checked=${sw.checked} live=$liveWind")
                         SonyControlBridge.setWindNoiseReduction(sw.checked)
                     }
                     DeviceSettingsCore.SETTING_ID_SONY_DSEE -> {
                         val sw = params.preferenceState as? ActionSwitchPreferenceState ?: return
+                        val dseeSupported = s.capabilitiesKnown &&
+                            SonyEngineManager.supportsFeature(s, HeadphoneFeature.UPSCALING)
+                        val liveDsee = s.upscalingEnabled == true
+                        val decision = updateGuard.evaluateSwitchUpdate(
+                            settingId = settingId,
+                            requestedChecked = sw.checked,
+                            liveChecked = liveDsee,
+                            supported = dseeSupported,
+                            nowMs = nowMs,
+                        )
+                        if (!decision.accepted) {
+                            logRejectedUpdate(settingId, sw.checked.toString(), liveDsee.toString(), decision.reason, nowMs)
+                            return
+                        }
+                        AppLog.i("DevSetProv", "accept id=$settingId checked=${sw.checked} live=$liveDsee")
                         SonyControlBridge.setUpscalingEnabled(sw.checked)
                     }
                 }
@@ -167,6 +231,20 @@ class DeviceSettingsProviderService : Service() {
         @Volatile private var cachedDensity = 0f
         @Volatile private var cachedIcons: List<Bitmap>? = null
         private val cachedMonoIcons = ConcurrentHashMap<Int, Bitmap>()
+        private val updateGuard = DeviceSettingsCore.UpdateGuard()
+        @Volatile private var lastRejectLogMs = 0L
+
+        private fun logRejectedUpdate(
+            settingId: Int,
+            req: String,
+            live: String,
+            reason: String,
+            nowMs: Long,
+        ) {
+            if (nowMs - lastRejectLogMs < 400L) return
+            lastRejectLogMs = nowMs
+            AppLog.w("DevSetProv", "ignored id=$settingId req=$req live=$live reason=$reason")
+        }
 
         @Suppress("DEPRECATION")
         @SuppressLint("MissingPermission")
@@ -262,11 +340,41 @@ class DeviceSettingsProviderService : Service() {
             }
 
             try {
+                val nowMs = SystemClock.elapsedRealtime()
+                if (force) {
+                    updateGuard.recordForceRegister(nowMs)
+                }
+                if (!matches) {
+                    updateGuard.reset()
+                } else {
+                    if (settings.any { it.settingId == DeviceSettingId.DEVICE_SETTING_ID_ANC }) {
+                        val effectiveAncMode = if (ready && ancUiMode in 0..2) ancUiMode else SonyAncModel.UI_MODE_OFF
+                        updateGuard.recordAncPush(effectiveAncMode, nowMs)
+                    }
+                    updateGuard.recordSwitchPush(
+                        DeviceSettingsCore.SETTING_ID_SONY_AMBIENT_VOICE,
+                        checked = ambientVoice,
+                        present = ready && supportsAmbient && ancUiMode == SonyAncModel.UI_MODE_AMBIENT,
+                        nowMs = nowMs,
+                    )
+                    updateGuard.recordSwitchPush(
+                        DeviceSettingsCore.SETTING_ID_SONY_WIND,
+                        checked = windOn,
+                        present = windSupported,
+                        nowMs = nowMs,
+                    )
+                    updateGuard.recordSwitchPush(
+                        DeviceSettingsCore.SETTING_ID_SONY_DSEE,
+                        checked = dseeOn,
+                        present = dseeSupported,
+                        nowMs = nowMs,
+                    )
+                }
                 entry.listener.onDeviceSettingsChanged(settings)
                 entry.lastSignature = sig
                 AppLog.i(
                     "DevSetProv",
-                    "push caller=${if (entry.isSystemUi) "systemui" else "settings"} force=$force matches=$matches ready=$ready ids=${settings.map { it.settingId }}",
+                    "push caller=${if (entry.isSystemUi) "systemui" else "settings"} force=$force matches=$matches ready=$ready anc=$ancUiMode ids=${settings.map { it.settingId }}",
                 )
             } catch (err: DeadObjectException) {
                 Log.d(TAG, "listener binder dead, pruning: $err")

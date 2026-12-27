@@ -2,6 +2,7 @@ package io.github.bqj6666.sonyear
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.util.Log
 
 /**
@@ -20,9 +21,13 @@ object AncBridge {
     const val STATUS_SUPPORTED = 1
     const val STATUS_UNSUPPORTED = 2
 
+    private val IPC_SOURCES = setOf("device-settings", "settings-panel", "fp-popup", "bridge")
+
     @Volatile private var sCtx: Context? = null
     @Volatile private var currentMode: Int = -1
     @Volatile private var ancStatus: Int = STATUS_PROBING
+    @Volatile private var lastBlockedLogMs: Long = 0L
+    private val ipcGuard = DeviceSettingsCore.AncIpcGuard()
 
     @JvmStatic
     fun bind(ctx: Context?) {
@@ -42,6 +47,9 @@ object AncBridge {
         val statusChanged = ancStatus != status
         currentMode = mode
         ancStatus = status
+        if (mode < 0) {
+            ipcGuard.reset()
+        }
         if (modeChanged || statusChanged) {
             sendModeState()
             sendAncStatus(status)
@@ -52,7 +60,25 @@ object AncBridge {
     @JvmStatic
     fun setAncMode(uiMode: Int, source: String = "ui") {
         val sonyMode = SonyAncModel.toSonyMode(uiMode) ?: return
+        val liveUiMode = SonyAncModel.toUiMode(SonyEngineManager.state.value.noiseControlState.controlMode)
+        if (uiMode == currentMode && uiMode == liveUiMode) {
+            return
+        }
+        val nowMs = SystemClock.elapsedRealtime()
+        if (source in IPC_SOURCES) {
+            val decision = ipcGuard.evaluateExternalTransition(uiMode, nowMs)
+            if (!decision.accepted) {
+                if (nowMs - lastBlockedLogMs >= 500L) {
+                    lastBlockedLogMs = nowMs
+                    AppLog.w("AncBridge", "blocked uiMode=$uiMode cur=$currentMode source=$source reason=${decision.reason}")
+                }
+                return
+            }
+        } else {
+            ipcGuard.reset()
+        }
         Log.i(TAG, "setAncMode uiMode=$uiMode sonyMode=$sonyMode source=$source")
+        AppLog.i("AncBridge", "setAncMode uiMode=$uiMode prev=$currentMode source=$source")
         currentMode = uiMode
         SonyEngineManager.setNoiseControlMode(sonyMode)
         sendModeState()
