@@ -35,7 +35,7 @@ import java.util.function.Consumer
 /**
  * Material 3 Expressive 高斯模糊支持：
  *  - 实时窗口内背景模糊容器 [BackdropBlurFrameLayout]（GPU RenderNode + RenderEffect，零额外依赖）
- *  - 共享全局背景缓存模糊模式（选项卡片在自定义背景 / 静态壁纸上零额外功耗实时毛玻璃）
+ *  - 共享全局背景缓存模糊模式（选项卡片在自定义背景上零额外功耗实时毛玻璃）
  *  - 跨窗口模糊与透明调节 [applyDialogBlur] / [applyAlertDialogBlur]
  *  - 纯色与透明度规范计算（纯 JVM 可测，含可调透明度 / 模糊强度 / AMOLED / 高对比度回退）
  */
@@ -546,7 +546,7 @@ object M3Blur {
  * 实时硬件加速高斯模糊背景容器（Android 12+ RenderNode + RenderEffect.createBlurEffect）。
  * 支持两种模糊模式：
  *  1. 局部采样源模式（用于顶栏 / 悬浮导航 / 抽屉 / 弹出菜单，实时模糊下方内容）。
- *  2. 共享背景缓冲模式 [useSharedBackgroundBlur]（用于选项卡片，O(1) 复用全局壁纸/背景模糊节点，并严格按不对称圆角裁剪子视图按压涟漪）。
+ *  2. 共享背景缓冲模式 [useSharedBackgroundBlur]（用于选项卡片，O(1) 复用全局背景模糊节点，并严格按不对称圆角裁剪子视图按压涟漪）。
  */
 class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
 
@@ -788,7 +788,7 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
             strokeWidthPx = if (bgActive || pal.amoledOn) M3Ui.hairline(context).toFloat() else 0f
         } else {
             blurEnabled = blurOn
-            fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(context)) 0 else pal.surface
+            fallbackSurfaceColor = pal.surface
             val base = if (frostedBaseColor != 0) frostedBaseColor else pal.surface
             tintColor = M3Blur.resolveTintColor(context, base, role, pal, blurred = true)
             opaqueColor = base
@@ -1013,11 +1013,6 @@ class BackdropBlurFrameLayout(context: Context) : FrameLayout(context) {
                 }
                 if (isAnyAncestorTranslating()) {
                     postInvalidateOnAnimation()
-                }
-            } else if (blurEnabled && blurStrength > 0.005f && AppBackground.usesLiveWallpaperWindow(context)) {
-                if ((tintColor ushr 24) != 0) {
-                    fillPaint.color = tintColor
-                    canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), fillPaint)
                 }
             } else if ((opaqueColor ushr 24) != 0) {
                 fillPaint.color = opaqueColor

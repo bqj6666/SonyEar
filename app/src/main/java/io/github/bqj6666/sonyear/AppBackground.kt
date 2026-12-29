@@ -1,54 +1,34 @@
 package io.github.bqj6666.sonyear
 
 import android.app.Activity
-import android.app.WallpaperManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.ColorDrawable
 import android.media.ExifInterface
 import android.net.Uri
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.os.Process
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.FrameLayout
 import java.io.File
 import java.io.FileOutputStream
-import java.util.WeakHashMap
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.function.Consumer
 
 /**
- * 应用全局背景管理（默认 / 自定义图片 / 跟随系统壁纸）与 AMOLED 纯黑冲突裁决：
+ * 应用全局背景管理（默认 / 自定义图片）与 AMOLED 纯黑冲突裁决：
  *  - 默认(0)：保持 Material 3 纯色页面底与可选 AMOLED 纯黑。
  *  - 自定义图片(1)：将相册图片按屏幕分辨率安全下采样、纠正 EXIF 方向并缓存于私有目录。
- *  - 跟随系统壁纸(2)：优先复用系统静态壁纸快照（支持卡片内真实高斯模糊）；
- *    若系统壁纸为动态壁纸或受限于系统权限无法读取位图，则通过 Wallpaper 主题 + FLAG_SHOW_WALLPAPER
- *    + WindowManager.blurBehindRadius 实时呈现并模糊系统壁纸。
- *  - 冲突处理：启用自定义背景或系统壁纸同步时自动关闭并绕过 AMOLED 纯黑，开启 AMOLED 时自动恢复默认背景。
+ *  - 冲突处理：启用自定义背景时自动关闭并绕过 AMOLED 纯黑，开启 AMOLED 时自动恢复默认背景。
  */
 object AppBackground {
 
     const val MODE_DEFAULT = 0
     const val MODE_CUSTOM = 1
-    const val MODE_WALLPAPER = 2
 
     const val KEY_MODE = "bg_mode"
     const val KEY_REV = "bg_rev"
-    const val KEY_WP_ID = "bg_wp_id"
-    const val KEY_WP_CACHE_VER = "bg_wp_cache_ver"
-    const val WP_CACHE_VER = 2
     const val KEY_BG_BLUR_DP = "bg_blur_radius"
     const val KEY_BG_TRANSPARENCY = "bg_transparency"
 
@@ -66,21 +46,14 @@ object AppBackground {
     private const val FILE_CUSTOM = "app_bg"
     private const val FILE_CUSTOM_TMP = "app_bg_tmp"
     private const val FILE_CUSTOM_NEW = "app_bg_new"
-    private const val FILE_WP_CACHE = "sys_wallpaper_cache"
-    private const val FILE_WP_TMP = "sys_wallpaper_tmp"
-    private const val FILE_WP_NEW = "sys_wallpaper_new"
 
     @Volatile private var cachedKey: String? = null
     @Volatile private var cachedBitmap: Bitmap? = null
     private val bitmapLock = Any()
-    private val wpRefreshing = AtomicBoolean(false)
-    private val blurListenerAttached = WeakHashMap<View, Boolean>()
-    private val pendingWpCallbacks = CopyOnWriteArrayList<() -> Unit>()
-    private val uiHandler = Handler(Looper.getMainLooper())
 
     @JvmStatic
     fun clampMode(mode: Int): Int =
-        if (mode in MODE_DEFAULT..MODE_WALLPAPER) mode else MODE_DEFAULT
+        if (mode in MODE_DEFAULT..MODE_CUSTOM) mode else MODE_DEFAULT
 
     @JvmStatic
     fun mode(c: Context): Int = runCatching {
@@ -154,21 +127,6 @@ object AppBackground {
     }.getOrDefault(false)
 
     @JvmStatic
-    fun isLiveWallpaperActive(c: Context): Boolean = runCatching {
-        WallpaperManager.getInstance(c)?.wallpaperInfo != null
-    }.getOrDefault(false)
-
-    @JvmStatic
-    fun hasCachedStaticWallpaper(c: Context): Boolean {
-        if (isLiveWallpaperActive(c)) return false
-        return runCatching {
-            val dir = c.filesDir ?: return false
-            val f = File(dir, FILE_WP_CACHE)
-            f.isFile && f.length() > 0L
-        }.getOrDefault(false)
-    }
-
-    @JvmStatic
     fun effectiveMode(c: Context): Int {
         val m = mode(c)
         if (m == MODE_CUSTOM && !hasCustomImage(c)) return MODE_DEFAULT
@@ -240,17 +198,6 @@ object AppBackground {
     @JvmStatic
     fun scrimColor(c: Context, pal: ThemeUtil.Palette): Int =
         scrimColor(pal.surface, pal.dark, ThemeUtil.contrastLevel(c), bgTransparencyPercent(c))
-
-    @JvmStatic
-    fun windowBlurBehindPx(blurRadiusDp: Int, density: Float): Int {
-        if (!density.isFinite() || density <= 0f || blurRadiusDp <= 0) return 0
-        val clampedDp = clampBgBlurRadiusDp(blurRadiusDp)
-        return Math.round(M3Blur.clampBlurRadiusPx(clampedDp * 0.75f * density))
-    }
-
-    @JvmStatic
-    fun usesLiveWallpaperWindow(c: Context): Boolean =
-        effectiveMode(c) == MODE_WALLPAPER && !hasCachedStaticWallpaper(c)
 
     /**
      * 纯 Kotlin 3-pass 分离盒式模糊近似高斯核（CLAMP 边缘延拓，不改变固定亮度且不产生黑边）。
@@ -446,67 +393,6 @@ object AppBackground {
         return rotated
     }
 
-    private fun toSoftwareBitmap(src: Bitmap): Bitmap? {
-        if (src.isRecycled) return null
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && src.config == Bitmap.Config.HARDWARE) {
-            runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-        } else {
-            src
-        }
-    }
-
-    private fun scaleBitmapToMax(src: Bitmap, maxDim: Int): Bitmap {
-        val safeSrc = toSoftwareBitmap(src) ?: return src
-        val curMax = maxOf(safeSrc.width, safeSrc.height)
-        if (curMax <= 0) return safeSrc
-        if (curMax <= maxDim && safeSrc.config == Bitmap.Config.ARGB_8888) return safeSrc
-        val ratio = if (curMax > maxDim) maxDim.toFloat() / curMax.toFloat() else 1f
-        val dstW = Math.max(1, Math.round(safeSrc.width * ratio))
-        val dstH = Math.max(1, Math.round(safeSrc.height * ratio))
-        val scaled = Bitmap.createScaledBitmap(safeSrc, dstW, dstH, true)
-        if (safeSrc !== src && scaled !== safeSrc) runCatching { safeSrc.recycle() }
-        return scaled
-    }
-
-    @JvmStatic
-    fun isStaticWallpaperCacheFresh(
-        wpId: Int,
-        savedWpId: Int,
-        savedCacheVer: Int,
-        cacheExists: Boolean,
-    ): Boolean = wpId > 0 && cacheExists && savedWpId == wpId && savedCacheVer == WP_CACHE_VER
-
-    @JvmStatic
-    fun selectRootWallpaperCandidates(userId: Int, origNewerThanCrop: Boolean): List<String> =
-        if (origNewerThanCrop) {
-            listOf(
-                "/data/system/users/$userId/wallpaper_orig",
-                "/data/system/users/$userId/wallpaper",
-            )
-        } else {
-            listOf(
-                "/data/system/users/$userId/wallpaper",
-                "/data/system/users/$userId/wallpaper_orig",
-            )
-        }
-
-    @JvmStatic
-    fun invalidateWallpaperCache(c: Context) {
-        val appCtx = c.applicationContext ?: c
-        runCatching {
-            appCtx.filesDir?.let { File(it, FILE_WP_CACHE).delete() }
-        }
-        runCatching {
-            appCtx.getSharedPreferences(SP, Context.MODE_PRIVATE)
-                .edit()
-                .remove(KEY_WP_ID)
-                .remove(KEY_WP_CACHE_VER)
-                .commit()
-        }
-        clearBitmapCache()
-        bumpRevision(appCtx)
-    }
-
     private fun saveBitmapAtomically(bmp: Bitmap, tmpNew: File, target: File): Boolean {
         FileOutputStream(tmpNew).use { out ->
             if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)) return false
@@ -546,158 +432,10 @@ object AppBackground {
         }
     }
 
-    /**
-     * 后台尝试同步系统静态壁纸快照（有 root 时优先读取系统壁纸文件并按修改时间择新，
-     * 否则仅尝试不回退默认壁纸的 peekDrawable；绝不调用会静默返回默认图的 getDrawable）。
-     * 若当前系统为动态壁纸或无读取权限，则清理旧缓存并由实时窗口壁纸路径接管显示。
-     */
-    @JvmStatic
-    fun refreshSystemWallpaperAsync(
-        c: Context,
-        allowRootProbe: Boolean,
-        onUpdated: (() -> Unit)? = null
-    ) {
-        val appCtx = c.applicationContext ?: c
-        if (onUpdated != null) {
-            pendingWpCallbacks.add(onUpdated)
-        }
-        if (!wpRefreshing.compareAndSet(false, true)) return
-        Thread {
-            var changed = false
-            try {
-                val wm = runCatching { WallpaperManager.getInstance(appCtx) }.getOrNull()
-                val dir = runCatching { appCtx.filesDir }.getOrNull()
-                if (wm == null || dir == null) return@Thread
-
-                val sp = appCtx.getSharedPreferences(SP, Context.MODE_PRIVATE)
-                val cacheFile = File(dir, FILE_WP_CACHE)
-                val wpInfo = runCatching { wm.wallpaperInfo }.getOrNull()
-                if (wpInfo != null) {
-                    if (cacheFile.exists() || sp.contains(KEY_WP_ID) || sp.contains(KEY_WP_CACHE_VER)) {
-                        runCatching { cacheFile.delete() }
-                        sp.edit().remove(KEY_WP_ID).remove(KEY_WP_CACHE_VER).commit()
-                        clearBitmapCache()
-                        bumpRevision(appCtx)
-                        changed = true
-                    }
-                    AppLog.i("AppBackground", "live wallpaper active (${wpInfo.packageName}); cleared static cache")
-                    return@Thread
-                }
-
-                val wpId = runCatching { wm.getWallpaperId(WallpaperManager.FLAG_SYSTEM) }.getOrDefault(0)
-                if (isStaticWallpaperCacheFresh(
-                        wpId = wpId,
-                        savedWpId = sp.getInt(KEY_WP_ID, Int.MIN_VALUE),
-                        savedCacheVer = sp.getInt(KEY_WP_CACHE_VER, 0),
-                        cacheExists = cacheFile.isFile && cacheFile.length() > 0L,
-                    )
-                ) {
-                    return@Thread
-                }
-
-                val maxDim = targetMaxDimensionPx(appCtx)
-                var fetched: Bitmap? = null
-                var ownsFetched = false
-                var fetchSource = "none"
-                var origNewer = false
-
-                // 路径 1：有 root 时优先直接读取当前用户壁纸文件（避免受限 WallpaperManager 返回旧/默认图）
-                val tmpWp = File(dir, FILE_WP_TMP)
-                if (allowRootProbe) RootShell.retryNow()
-                val hasRoot = if (allowRootProbe) RootShell.isAvailable() else RootShell.binary() != null
-                if (hasRoot && !tmpWp.absolutePath.contains('\'')) {
-                    val myUid = Process.myUid()
-                    val userId = myUid / 100000
-                    val p = tmpWp.absolutePath
-                    val origPath = "/data/system/users/$userId/wallpaper_orig"
-                    val cropPath = "/data/system/users/$userId/wallpaper"
-                    origNewer = RootShell.execExit(
-                        "[ -s '$origPath' ] && [ -s '$cropPath' ] && [ '$origPath' -nt '$cropPath' ]"
-                    ) == 0
-                    for (src in selectRootWallpaperCandidates(userId, origNewer)) {
-                        runCatching { tmpWp.delete() }
-                        val cmd = "if [ -s '$src' ]; then cat '$src' > '$p' && (chown $myUid:$myUid '$p' 2>/dev/null || true) " +
-                            "&& chmod 644 '$p' && (restorecon '$p' 2>/dev/null || true) && exit 0; fi; exit 1"
-                        if (RootShell.execExit(cmd) == 0 && tmpWp.isFile && tmpWp.length() > 0L) {
-                            val decoded = decodeDownsampledBitmap(tmpWp, maxDim)
-                            if (decoded != null) {
-                                fetched = decoded
-                                ownsFetched = true
-                                fetchSource = "root:$src"
-                                break
-                            }
-                        }
-                    }
-                    if (fetched == null) {
-                        val diag = RootShell.exec("ls -la /data/system/users/$userId/wallpaper* 2>/dev/null")
-                            ?.trim()
-                            ?.take(300)
-                        AppLog.i("AppBackground", "root wallpaper read failed (wpId=$wpId, origNewer=$origNewer, ls=$diag)")
-                    }
-                }
-                runCatching { tmpWp.delete() }
-
-                // 路径 2：无 root 兜底仅使用 peekDrawable()（绝不调用会静默返回默认内置图的 wm.drawable）
-                if (fetched == null) {
-                    val direct = runCatching { (wm.peekDrawable() as? BitmapDrawable)?.bitmap }.getOrNull()
-                    if (direct != null && !direct.isRecycled) {
-                        fetched = scaleBitmapToMax(direct, maxDim)
-                        ownsFetched = fetched !== direct
-                        fetchSource = "peekDrawable"
-                    }
-                }
-
-                if (fetched != null) {
-                    val tmpNew = File(dir, FILE_WP_NEW)
-                    try {
-                        if (saveBitmapAtomically(fetched, tmpNew, cacheFile)) {
-                            sp.edit()
-                                .putInt(KEY_WP_ID, wpId)
-                                .putInt(KEY_WP_CACHE_VER, WP_CACHE_VER)
-                                .commit()
-                            clearBitmapCache()
-                            bumpRevision(appCtx)
-                            changed = true
-                            AppLog.i("AppBackground", "synced static wallpaper via $fetchSource (wpId=$wpId, origNewer=$origNewer)")
-                        }
-                    } finally {
-                        runCatching { tmpNew.delete() }
-                        if (ownsFetched) runCatching { fetched.recycle() }
-                    }
-                } else {
-                    if (cacheFile.exists() || sp.contains(KEY_WP_ID) || sp.contains(KEY_WP_CACHE_VER)) {
-                        runCatching { cacheFile.delete() }
-                        sp.edit().remove(KEY_WP_ID).remove(KEY_WP_CACHE_VER).commit()
-                        clearBitmapCache()
-                        bumpRevision(appCtx)
-                        changed = true
-                    }
-                    AppLog.i("AppBackground", "no readable static wallpaper (wpId=$wpId, hasRoot=$hasRoot); using live wallpaper window")
-                }
-            } catch (t: Throwable) {
-                AppLog.w("AppBackground", "refreshSystemWallpaperAsync failed: $t")
-            } finally {
-                val cbs = ArrayList(pendingWpCallbacks)
-                pendingWpCallbacks.clear()
-                wpRefreshing.set(false)
-                if (changed && cbs.isNotEmpty()) {
-                    uiHandler.post { cbs.forEach { it() } }
-                }
-            }
-        }.apply {
-            isDaemon = true
-            name = "SonyEar-WallpaperSync"
-        }.start()
-    }
-
     @JvmStatic
     fun loadActiveBitmap(c: Context): Bitmap? {
         val m = effectiveMode(c)
-        val fileName = when (m) {
-            MODE_CUSTOM -> FILE_CUSTOM
-            MODE_WALLPAPER -> if (hasCachedStaticWallpaper(c)) FILE_WP_CACHE else return null
-            else -> return null
-        }
+        if (m != MODE_CUSTOM) return null
         val key = "$m:${revision(c)}"
         synchronized(bitmapLock) {
             val cur = cachedBitmap
@@ -705,7 +443,7 @@ object AppBackground {
                 return cur
             }
             val dir = runCatching { c.filesDir }.getOrNull() ?: return null
-            val f = File(dir, fileName)
+            val f = File(dir, FILE_CUSTOM)
             if (!f.isFile || f.length() <= 0L) return null
             val bmp = runCatching {
                 decodeDownsampledBitmap(f, targetMaxDimensionPx(c))
@@ -717,98 +455,10 @@ object AppBackground {
     }
 
     @JvmStatic
-    fun prepareActivityTheme(act: Activity) {
-        runCatching {
-            if (usesLiveWallpaperWindow(act)) {
-                act.setTheme(R.style.Theme_SonyEar_Wallpaper)
-            }
-        }
-    }
-
-    @JvmStatic
     fun applyWindowBackground(act: Activity, pal: ThemeUtil.Palette) {
         runCatching {
             val win = act.window ?: return
-            if (usesLiveWallpaperWindow(act)) {
-                win.setFormat(PixelFormat.TRANSLUCENT)
-                win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-                win.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                applyWindowBlurBehind(act)
-                ensureCrossWindowBlurListener(act)
-            } else {
-                win.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-                win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                val lp = win.attributes
-                if (lp.blurBehindRadius != 0) {
-                    lp.blurBehindRadius = 0
-                    win.attributes = lp
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    runCatching { win.setBackgroundBlurRadius(0) }
-                }
-                win.setBackgroundDrawable(ColorDrawable(pal.surface))
-            }
-        }
-    }
-
-    private fun applyWindowBlurBehind(act: Activity) {
-        val win = act.window ?: return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val wm = runCatching { act.getSystemService(WindowManager::class.java) }.getOrNull()
-        val sysBlurOn = wm?.isCrossWindowBlurEnabled == true
-        val px = windowBlurBehindPx(bgBlurRadiusDp(act), act.resources.displayMetrics.density)
-        val lp = win.attributes
-        if (usesLiveWallpaperWindow(act) && sysBlurOn && px > 0) {
-            win.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            if (lp.blurBehindRadius != px) {
-                lp.blurBehindRadius = px
-                win.attributes = lp
-            }
-            runCatching { win.setBackgroundBlurRadius(px) }
-        } else {
-            win.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            if (lp.blurBehindRadius != 0) {
-                lp.blurBehindRadius = 0
-                win.attributes = lp
-            }
-            runCatching { win.setBackgroundBlurRadius(0) }
-        }
-    }
-
-    private fun ensureCrossWindowBlurListener(act: Activity) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        runCatching {
-            val decor = act.window?.decorView ?: return
-            synchronized(blurListenerAttached) {
-                if (blurListenerAttached[decor] == true) return
-                blurListenerAttached[decor] = true
-            }
-            val wm = act.getSystemService(WindowManager::class.java)
-            if (wm == null) {
-                synchronized(blurListenerAttached) { blurListenerAttached.remove(decor) }
-                return
-            }
-            val listener = Consumer<Boolean> {
-                applyWindowBlurBehind(act)
-            }
-            decor.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                override fun onViewAttachedToWindow(v: View) {
-                    runCatching {
-                        wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
-                        applyWindowBlurBehind(act)
-                    }
-                }
-
-                override fun onViewDetachedFromWindow(v: View) {
-                    runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
-                    synchronized(blurListenerAttached) { blurListenerAttached.remove(v) }
-                    v.removeOnAttachStateChangeListener(this)
-                }
-            })
-            if (decor.isAttachedToWindow) {
-                wm.addCrossWindowBlurEnabledListener(act.mainExecutor, listener)
-                applyWindowBlurBehind(act)
-            }
+            win.setBackgroundDrawable(ColorDrawable(pal.surface))
         }
     }
 
@@ -829,15 +479,12 @@ object AppBackground {
         applyWindowBackground(act, pal)
     }
 
-    /** 拖动主题页模糊滑块时实时刷新窗口/卡片/顶栏模糊效果，无需重建页面。 */
+    /** 拖动主题页模糊滑块时实时刷新背景/卡片/顶栏模糊效果，无需重建页面。 */
     @JvmStatic
     fun refreshLiveBlur(act: Activity, pal: ThemeUtil.Palette) {
         val content = act.findViewById<FrameLayout>(android.R.id.content)
         val bgView = content?.findViewById<AppBackgroundView>(R.id.m3_app_bg_host)
         bgView?.updateAppearance(scrimColor(act, pal), bgBlurRadiusDp(act))
-        if (usesLiveWallpaperWindow(act)) {
-            applyWindowBlurBehind(act)
-        }
         val decor = act.window?.decorView
         if (decor != null) {
             refreshBlurTree(decor, pal)

@@ -15,11 +15,11 @@ import org.junit.Test
 class AppBackgroundTest {
 
     @Test
-    fun `clampMode rejects invalid modes and defaults to MODE_DEFAULT`() {
+    fun `clampMode rejects invalid modes including removed wallpaper mode`() {
         assertEquals(AppBackground.MODE_DEFAULT, AppBackground.clampMode(-1))
         assertEquals(AppBackground.MODE_DEFAULT, AppBackground.clampMode(0))
         assertEquals(AppBackground.MODE_CUSTOM, AppBackground.clampMode(1))
-        assertEquals(AppBackground.MODE_WALLPAPER, AppBackground.clampMode(2))
+        assertEquals(AppBackground.MODE_DEFAULT, AppBackground.clampMode(2))
         assertEquals(AppBackground.MODE_DEFAULT, AppBackground.clampMode(99))
     }
 
@@ -55,7 +55,7 @@ class AppBackgroundTest {
             assertTrue(ThemeUtil.amoledOn(ctx))
             assertEquals(AppBackground.MODE_DEFAULT, AppBackground.mode(ctx))
 
-            AppBackground.setMode(ctx, AppBackground.MODE_WALLPAPER)
+            AppBackground.setMode(ctx, AppBackground.MODE_CUSTOM)
             assertFalse(ThemeUtil.amoled(ctx))
             assertFalse(ThemeUtil.amoledOn(ctx))
 
@@ -76,7 +76,7 @@ class AppBackgroundTest {
     }
 
     @Test
-    fun `scrimAlpha and windowBlurBehindPx stay within readability bounds`() {
+    fun `scrimAlpha stays within readability bounds`() {
         val zero = AppBackground.scrimAlpha(dark = false, contrastLevel = 0.0, bgTransparencyPercent = 0)
         val zeroDark = AppBackground.scrimAlpha(dark = true, contrastLevel = 0.0, bgTransparencyPercent = 0)
         val light = AppBackground.scrimAlpha(dark = false, contrastLevel = 0.0)
@@ -94,13 +94,6 @@ class AppBackgroundTest {
         val scrim = AppBackground.scrimColor(0xFF112233.toInt(), dark = false, contrastLevel = 0.0)
         assertEquals(0x112233, scrim and 0x00FFFFFF)
         assertEquals(light, (scrim ushr 24) and 0xFF)
-
-        assertEquals(0, AppBackground.windowBlurBehindPx(0, 3f))
-        assertEquals(0, AppBackground.windowBlurBehindPx(-5, 3f))
-        assertEquals(0, AppBackground.windowBlurBehindPx(22, Float.NaN))
-        assertEquals(0, AppBackground.windowBlurBehindPx(22, 0f))
-        val blurPx = AppBackground.windowBlurBehindPx(22, 3f)
-        assertTrue("expected positive blurBehindPx, got $blurPx", blurPx in 40..60)
     }
 
     @Test
@@ -130,14 +123,14 @@ class AppBackgroundTest {
 
             val sig0 = ThemeUtil.themeSignature(ctx)
 
-            AppBackground.setMode(ctx, AppBackground.MODE_WALLPAPER)
-            val sigWp = ThemeUtil.themeSignature(ctx)
-            assertNotEquals(sig0, sigWp)
+            AppBackground.setMode(ctx, AppBackground.MODE_CUSTOM)
+            val sigCustom = ThemeUtil.themeSignature(ctx)
+            assertNotEquals(sig0, sigCustom)
 
             ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
                 .edit().putInt(AppBackground.KEY_REV, 1).commit()
             val sigRev = ThemeUtil.themeSignature(ctx)
-            assertNotEquals(sigWp, sigRev)
+            assertNotEquals(sigCustom, sigRev)
 
             AppBackground.setBgBlurRadiusDp(ctx, 20)
             assertEquals(20, AppBackground.bgBlurRadiusDp(ctx))
@@ -198,52 +191,6 @@ class AppBackgroundTest {
         assertEquals(0xFF123456.toInt(), single[0])
         AppBackground.boxBlurArgb(single, 1, 1, radius = 0, passes = 3)
         AppBackground.boxBlurArgb(intArrayOf(), 0, 0, radius = 3, passes = 3)
-    }
-
-    @Test
-    fun `isStaticWallpaperCacheFresh rejects invalid wpId old cache version and missing files`() {
-        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 0, savedWpId = 0, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
-        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = -1, savedWpId = -1, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
-        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 42, savedCacheVer = AppBackground.WP_CACHE_VER - 1, cacheExists = true))
-        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 41, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
-        assertFalse(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 42, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = false))
-        assertTrue(AppBackground.isStaticWallpaperCacheFresh(wpId = 42, savedWpId = 42, savedCacheVer = AppBackground.WP_CACHE_VER, cacheExists = true))
-    }
-
-    @Test
-    fun `selectRootWallpaperCandidates orders orig and crop by mtime`() {
-        assertEquals(
-            listOf("/data/system/users/0/wallpaper_orig", "/data/system/users/0/wallpaper"),
-            AppBackground.selectRootWallpaperCandidates(userId = 0, origNewerThanCrop = true),
-        )
-        assertEquals(
-            listOf("/data/system/users/10/wallpaper", "/data/system/users/10/wallpaper_orig"),
-            AppBackground.selectRootWallpaperCandidates(userId = 10, origNewerThanCrop = false),
-        )
-    }
-
-    @Test
-    fun `invalidateWallpaperCache deletes cache clears keys and bumps revision`() {
-        val dir = Files.createTempDirectory("bg_test_invalidate").toFile()
-        try {
-            val ctx = BgTestContext(dir)
-            val cache = File(dir, "sys_wallpaper_cache").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-            val sp = ctx.getSharedPreferences("cfg", Context.MODE_PRIVATE)
-            sp.edit()
-                .putInt(AppBackground.KEY_WP_ID, 7)
-                .putInt(AppBackground.KEY_WP_CACHE_VER, AppBackground.WP_CACHE_VER)
-                .putInt(AppBackground.KEY_REV, 3)
-                .commit()
-
-            AppBackground.invalidateWallpaperCache(ctx)
-
-            assertFalse(cache.exists())
-            assertEquals(-999, sp.getInt(AppBackground.KEY_WP_ID, -999))
-            assertEquals(0, sp.getInt(AppBackground.KEY_WP_CACHE_VER, 0))
-            assertEquals(4, sp.getInt(AppBackground.KEY_REV, 0))
-        } finally {
-            dir.deleteRecursively()
-        }
     }
 
     @Test

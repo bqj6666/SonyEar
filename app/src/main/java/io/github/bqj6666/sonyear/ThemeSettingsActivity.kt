@@ -173,8 +173,7 @@ class ThemeSettingsActivity : BaseActivity() {
                 null,
                 arrayOf(
                         Lang.t("默认", "Default"),
-                        Lang.t("自定义图片", "Custom image"),
-                        Lang.t("跟随系统壁纸", "System wallpaper")
+                        Lang.t("自定义图片", "Custom image")
                 ),
                 curBgMode) { pick ->
             when (pick) {
@@ -190,13 +189,6 @@ class ThemeSettingsActivity : BaseActivity() {
                         pendingBgPick = true
                         pickBackgroundImage()
                     }
-                }
-                AppBackground.MODE_WALLPAPER -> {
-                    RootShell.retryNow()
-                    AppBackground.invalidateWallpaperCache(this)
-                    AppBackground.setMode(this, AppBackground.MODE_WALLPAPER)
-                    AppBackground.refreshSystemWallpaperAsync(applicationContext, allowRootProbe = true)
-                    recreateSmooth()
                 }
             }
         }

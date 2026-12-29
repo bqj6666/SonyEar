@@ -91,9 +91,9 @@ object PermissionChecker {
                 when {
                     rootOk -> Lang.t(
                         ctx,
-                        "已授权（系统壁纸同步、调试日志）",
-                        "已授權（系統桌布同步、除錯日誌）",
-                        "Granted (system wallpaper sync, debug logs)",
+                        "已授权（调试日志）",
+                        "已授權（除錯日誌）",
+                        "Granted (debug logs)",
                     )
                     RootShell.sawBinaryLastProbe() || EnvProbe.isRooted() -> Lang.t(
                         ctx,
@@ -103,9 +103,9 @@ object PermissionChecker {
                     )
                     else -> Lang.t(
                         ctx,
-                        "未检测到（可选，用于系统壁纸同步与调试日志）",
-                        "未偵測到（可選，用於系統桌布同步與除錯日誌）",
-                        "Not detected (optional: system wallpaper sync & debug logs)",
+                        "未检测到（可选，用于调试日志）",
+                        "未偵測到（可選，用於除錯日誌）",
+                        "Not detected (optional: debug logs)",
                     )
                 },
                 ACTION_ROOT_RECHECK, 0, false,

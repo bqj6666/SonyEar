@@ -65,12 +65,8 @@ object NightMode {
  */
 private fun Activity.recreateWithSurfaceBg() {
     runCatching {
-        if (AppBackground.usesLiveWallpaperWindow(this)) {
-            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
-        } else {
-            val p = ThemeUtil.Palette(this)
-            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
-        }
+        val p = ThemeUtil.Palette(this)
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(p.surface))
     }
     recreate()
 }
@@ -89,7 +85,6 @@ abstract class ThemeAware : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Lang.refresh(this)
-        AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
@@ -110,11 +105,6 @@ abstract class ThemeAware : Activity() {
             recreateSmooth()
             return
         }
-        if (AppBackground.mode(this) == AppBackground.MODE_WALLPAPER) {
-            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false) {
-                if (!isFinishing && !isDestroyed) recreateSmooth()
-            }
-        }
     }
 }
 
@@ -132,7 +122,6 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         Lang.refresh(this)
-        AppBackground.prepareActivityTheme(this)
         super.onCreate(savedInstanceState)
         appliedThemeSig = ThemeUtil.themeSignature(this)
     }
@@ -151,11 +140,6 @@ abstract class ThemeAwareFragmentActivity : FragmentActivity() {
             appliedThemeSig = now
             recreateSmooth()
             return
-        }
-        if (AppBackground.mode(this) == AppBackground.MODE_WALLPAPER) {
-            AppBackground.refreshSystemWallpaperAsync(this, allowRootProbe = false) {
-                if (!isFinishing && !isDestroyed) recreateSmooth()
-            }
         }
     }
 }

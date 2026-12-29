@@ -157,12 +157,6 @@ class PermissionActivity : BaseActivity() {
             } finally {
                 loading.set(false)
             }
-            if (force && RootShell.isAvailable() && AppBackground.mode(act) == AppBackground.MODE_WALLPAPER) {
-                AppBackground.invalidateWallpaperCache(act)
-                AppBackground.refreshSystemWallpaperAsync(act, allowRootProbe = false) {
-                    if (!isFinishing && !isDestroyed) recreateSmooth()
-                }
-            }
             act.runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 progressCard.visibility = View.GONE

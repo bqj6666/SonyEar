@@ -710,21 +710,13 @@ class SettingsFragment : Fragment() {
         )
         RootShell.retryNow()
         EnvProbe.retryHookProbe()
-        probeHookAsync(checkRoot = true)
+        probeHookAsync()
     }
 
-    private fun probeHookAsync(checkRoot: Boolean = false) {
+    private fun probeHookAsync() {
         val act = activity ?: return
         val appCtx = act.applicationContext
         Thread {
-            if (checkRoot && RootShell.isAvailable() && AppBackground.mode(appCtx) == AppBackground.MODE_WALLPAPER) {
-                AppBackground.invalidateWallpaperCache(appCtx)
-                AppBackground.refreshSystemWallpaperAsync(appCtx, allowRootProbe = false) {
-                    if (isAdded) {
-                        activity?.let { if (!it.isFinishing && !it.isDestroyed) it.recreate() }
-                    }
-                }
-            }
             EnvProbe.isFastPairHookActive(appCtx)
             act.runOnUiThread {
                 if (!isAdded) return@runOnUiThread

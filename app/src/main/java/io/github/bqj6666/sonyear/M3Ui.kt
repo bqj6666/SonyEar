@@ -157,12 +157,11 @@ class M3Ui {
                     val ctx = view.context
                     val blurOn = M3Blur.isEnabled(ctx)
                     val bgActive = AppBackground.isActive(ctx)
-                    val liveWp = AppBackground.usesLiveWallpaperWindow(ctx)
                     val frostedAlpha = M3Blur.frostedAlpha(ctx, M3Blur.SurfaceRole.TOP_BAR, pal)
                     val blurFrac = if (blurOn) M3Blur.headerBlurFraction(t) else 0f
                     blurBar.blurEnabled = blurOn
                     blurBar.blurRadiusDp = M3Blur.roleBlurRadiusDp(ctx, M3Blur.SurfaceRole.TOP_BAR)
-                    blurBar.fallbackSurfaceColor = if (liveWp) android.graphics.Color.TRANSPARENT else pal.surface
+                    blurBar.fallbackSurfaceColor = pal.surface
                     blurBar.frostedRole = M3Blur.SurfaceRole.TOP_BAR
                     blurBar.frostedBaseColor = scrolledColor
                     blurBar.blurStrength = blurFrac
@@ -275,7 +274,7 @@ class M3Ui {
             val bar = BackdropBlurFrameLayout(act)
             bar.blurRadiusDp = M3Blur.roleBlurRadiusDp(act, M3Blur.SurfaceRole.TOP_BAR)
             val initBgColor = pageBackgroundColor(act, pal)
-            bar.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(act)) android.graphics.Color.TRANSPARENT else pal.surface
+            bar.fallbackSurfaceColor = pal.surface
             bar.opaqueColor = initBgColor
             bar.tintColor = initBgColor
             bar.frostedRole = M3Blur.SurfaceRole.TOP_BAR
@@ -428,7 +427,7 @@ class M3Ui {
             val initBg = pageBackgroundColor(act, pal)
             val bar = BackdropBlurFrameLayout(act)
             bar.blurRadiusDp = M3Blur.roleBlurRadiusDp(act, M3Blur.SurfaceRole.TOP_BAR)
-            bar.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(act)) android.graphics.Color.TRANSPARENT else pal.surface
+            bar.fallbackSurfaceColor = pal.surface
             bar.opaqueColor = initBg
             bar.tintColor = initBg
             bar.frostedRole = M3Blur.SurfaceRole.TOP_BAR
@@ -484,7 +483,7 @@ class M3Ui {
         @JvmStatic
         fun dp(c: Context, v: Int): Int = Math.round(v * c.resources.displayMetrics.density)
 
-        /** 自定义背景 / 壁纸同步开启时页面根容器与滚动视图改透，保证统一呈现全局背景。 */
+        /** 自定义背景开启时页面根容器与滚动视图改透，保证统一呈现全局背景。 */
         @JvmStatic
         fun pageBackgroundColor(c: Context, pal: ThemeUtil.Palette): Int =
             if (AppBackground.isActive(c)) android.graphics.Color.TRANSPARENT else pal.surface
@@ -1179,7 +1178,7 @@ fun ancModeDrawable(c: Context, mode: Int, px: Int, color: Int): Drawable? {
             menuContainer.blurRadiusDp = M3Blur.roleBlurRadiusDp(c, M3Blur.SurfaceRole.MENU)
             menuContainer.frostedRole = M3Blur.SurfaceRole.MENU
             menuContainer.frostedBaseColor = menuColor
-            menuContainer.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(c)) android.graphics.Color.TRANSPARENT else pal.surface
+            menuContainer.fallbackSurfaceColor = pal.surface
             menuContainer.opaqueColor = menuColor
             menuContainer.tintColor = M3Blur.resolveTintColor(
                     c, menuColor, M3Blur.SurfaceRole.MENU, pal, blurred = true)

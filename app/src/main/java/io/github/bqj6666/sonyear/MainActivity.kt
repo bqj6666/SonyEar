@@ -625,7 +625,7 @@ class MainActivity : BaseFragmentActivity() {
         pill.blurRadiusDp = M3Blur.roleBlurRadiusDp(this, M3Blur.SurfaceRole.FLOATING_NAV)
         pill.frostedRole = M3Blur.SurfaceRole.FLOATING_NAV
         pill.frostedBaseColor = baseColor
-        pill.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(this)) Color.TRANSPARENT else pal.surface
+        pill.fallbackSurfaceColor = pal.surface
         pill.opaqueColor = baseColor
         pill.tintColor = M3Blur.resolveTintColor(
             this, baseColor, M3Blur.SurfaceRole.FLOATING_NAV, pal, blurred = true
@@ -968,7 +968,7 @@ class MainActivity : BaseFragmentActivity() {
         drawerWrap.blurRadiusDp = M3Blur.roleBlurRadiusDp(this, M3Blur.SurfaceRole.DRAWER)
         drawerWrap.frostedRole = M3Blur.SurfaceRole.DRAWER
         drawerWrap.frostedBaseColor = pal.surface
-        drawerWrap.fallbackSurfaceColor = if (AppBackground.usesLiveWallpaperWindow(this)) Color.TRANSPARENT else pal.surface
+        drawerWrap.fallbackSurfaceColor = pal.surface
         drawerWrap.opaqueColor = pal.surface
         drawerWrap.tintColor = M3Blur.resolveTintColor(
             this, pal.surface, M3Blur.SurfaceRole.DRAWER, pal, blurred = true
